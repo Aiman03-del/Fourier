@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
-import { Geist } from "next/font/google";
+import { Schibsted_Grotesk } from "next/font/google";
 import "./globals.css";
 
-const geist = Geist({
+const schibsted = Schibsted_Grotesk({
   subsets: ["latin"],
-  variable: "--font-geist-sans",
+  variable: "--font-schibsted",
 });
 
 export const metadata: Metadata = {
   title: "Fourier",
-  description: "Clean up voice recordings in your browser.",
+  description: "Remove background noise from voice recordings, right in your browser.",
 };
 
 export default function RootLayout({
@@ -18,7 +18,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={geist.variable}>
+    <html lang="en" className={schibsted.variable}>
       <body>{children}</body>
     </html>
   );

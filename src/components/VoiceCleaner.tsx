@@ -45,32 +45,65 @@ function Segmented<T extends string | number>({
   value,
   onChange,
   disabled,
+  label,
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
   disabled?: boolean;
+  label: string;
 }) {
   return (
     <div
-      className="grid gap-1"
+      role="radiogroup"
+      aria-label={label}
+      className="grid border border-line"
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
-      {options.map((o) => (
-        <button
-          key={String(o.value)}
-          type="button"
-          disabled={disabled}
-          onClick={() => onChange(o.value)}
-          className={`rounded-md border px-1.5 py-1.5 text-xs transition disabled:opacity-50 ${
-            o.value === value
-              ? "border-blue-600 bg-blue-600 text-white"
-              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
+      {options.map((o, i) => {
+        const active = o.value === value;
+        return (
+          <button
+            key={String(o.value)}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            disabled={disabled}
+            onClick={() => onChange(o.value)}
+            className={`px-1 py-2 text-xs transition-colors disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-signal ${
+              i > 0 ? "border-l border-line" : ""
+            } ${active ? "bg-ink text-white" : "bg-surface text-ink hover:bg-panel"}`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// A labelled slider row with its current value on the right.
+function SliderRow({
+  id,
+  label,
+  value,
+  hint,
+  children,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  hint: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <label htmlFor={id}>{label}</label>
+        <span className="tabular-nums text-muted">{value}</span>
+      </div>
+      {children}
+      <p className="text-xs leading-relaxed text-muted">{hint}</p>
     </div>
   );
 }
@@ -82,7 +115,6 @@ export default function VoiceCleaner() {
   const [stageLabel, setStageLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const [strength, setStrength] = useState(80); // Noise reduction amount (0-100).
@@ -210,7 +242,6 @@ export default function VoiceCleaner() {
     if (!f) return;
     setError(null);
     setWarning(null);
-    setInfo(null);
     setProgress(0);
     setStatus("idle");
     decodedRef.current = null;
@@ -247,7 +278,6 @@ export default function VoiceCleaner() {
   async function handleProcess() {
     if (!file) return;
     setError(null);
-    setInfo(null);
     setStatus("processing");
     setProgress(0);
     clearPreview();
@@ -290,7 +320,6 @@ export default function VoiceCleaner() {
       setWetVersion((v) => v + 1); // Triggers the effect above to build the final audio.
 
       setProgress(100);
-      setInfo(`Duration: ${formatDuration(buffer.duration)} | Processing complete.`);
       setStatus("done");
     } catch (err) {
       setStatus("error");
@@ -311,7 +340,6 @@ export default function VoiceCleaner() {
     setStageLabel("");
     setError(null);
     setWarning(null);
-    setInfo(null);
     decodedRef.current = null;
     wetRef.current = null;
     setWetVersion(0);
@@ -325,264 +353,274 @@ export default function VoiceCleaner() {
   const downloadName = file ? `${file.name.replace(/\.[^.]+$/, "")}-cleaned.wav` : "cleaned.wav";
   const showResult = Boolean(origUrl) && (Boolean(previewUrl) || rendering);
 
-  return (
-    <div className="w-full max-w-4xl mx-auto grid gap-6 md:grid-cols-5">
-      {/* ===== Settings panel (shown first on mobile) ===== */}
-      <aside className="order-first md:order-none md:col-span-2 space-y-3">
-        <button
-          type="button"
-          onClick={() => setPanelOpen((o) => !o)}
-          className="md:hidden w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 flex justify-between"
+  const settingsPanel = (
+    <div className="space-y-7">
+      <section>
+        <h2 className="mb-3 text-sm font-semibold">Start from a preset</h2>
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map((p) => {
+            const active = activePreset?.id === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p)}
+                aria-pressed={active}
+                className={`rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+                  active
+                    ? "border-signal bg-signal text-white"
+                    : "border-line bg-surface text-ink hover:border-ink"
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-muted">
+          {activePreset ? activePreset.desc : enhance ? "Custom settings." : "Voice enhancement is off."}
+        </p>
+      </section>
+
+      <section>
+        <SliderRow
+          id="strength"
+          label="Noise reduction"
+          value={`${strength}%`}
+          hint="Higher values remove more noise but can make voices sound robotic."
         >
-          <span>⚙️ Settings (noise reduction and enhancement)</span>
-          <span>{panelOpen ? "▲" : "▼"}</span>
-        </button>
+          <input
+            id="strength"
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={strength}
+            onChange={(e) => setStrength(Number(e.target.value))}
+            className="my-1"
+          />
+        </SliderRow>
+      </section>
+
+      <section className="space-y-5">
+        <label className="flex cursor-pointer items-center justify-between gap-3">
+          <span className="text-sm font-semibold">Voice enhancement</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={enhance}
+            onChange={(e) => setEnhance(e.target.checked)}
+            className="h-4 w-4 accent-[var(--signal)]"
+          />
+        </label>
 
         <div
-          className={`${panelOpen ? "block" : "hidden"} md:block rounded-xl bg-white border border-slate-200 p-4 space-y-5`}
+          className={`space-y-5 border-l-2 border-line pl-4 ${enhance ? "" : "pointer-events-none opacity-40"}`}
+          aria-disabled={!enhance}
         >
-          {/* Presets */}
-          <section>
-            <h3 className="text-sm font-semibold text-slate-800 mb-2">Presets</h3>
-            <div className="grid grid-cols-2 gap-1.5">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => applyPreset(p)}
-                  title={p.desc}
-                  className={`rounded-md border px-2 py-2 text-xs transition ${
-                    activePreset?.id === p.id
-                      ? "border-blue-600 bg-blue-50 text-blue-700 font-medium"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-slate-500 mt-2">
-              {activePreset ? activePreset.desc : enhance ? "Custom settings" : "Enhancement is off"}
-            </p>
-          </section>
-
-          {/* Noise reduction */}
-          <section>
-            <div className="flex justify-between text-sm">
-              <label htmlFor="strength" className="font-semibold text-slate-800">
-                Noise reduction
-              </label>
-              <span className="text-slate-600">{strength}%</span>
-            </div>
+          <SliderRow
+            id="hp"
+            label="Low hum cut"
+            value={`${settings.highpassHz} Hz`}
+            hint="Removes rumble and hum below this frequency. Too high makes voices thin."
+          >
             <input
-              id="strength"
+              id="hp"
+              type="range"
+              min={60}
+              max={150}
+              step={5}
+              value={settings.highpassHz}
+              onChange={(e) => update("highpassHz", Number(e.target.value))}
+              className="my-1"
+            />
+          </SliderRow>
+
+          <SliderRow
+            id="pr"
+            label="Speech clarity"
+            value={`+${settings.presenceDb.toFixed(1)} dB`}
+            hint="Lifts the range around 3 kHz. Too much sounds harsh."
+          >
+            <input
+              id="pr"
               type="range"
               min={0}
-              max={100}
-              step={5}
-              value={strength}
-              onChange={(e) => setStrength(Number(e.target.value))}
-              className="w-full mt-2"
+              max={5}
+              step={0.5}
+              value={settings.presenceDb}
+              onChange={(e) => update("presenceDb", Number(e.target.value))}
+              className="my-1"
             />
-            <p className="text-xs text-slate-500">
-              Higher settings reduce more noise but may make voices sound robotic.
-            </p>
-          </section>
+          </SliderRow>
 
-          {/* Enhancement */}
-          <section className="space-y-4">
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enhance}
-                onChange={(e) => setEnhance(e.target.checked)}
-                className="mt-1 h-4 w-4"
-              />
-              <span>
-                <span className="block text-sm font-semibold text-slate-800">Voice enhancement</span>
-                <span className="block text-xs text-slate-500">
-                  Adjust the voice tone and volume with the controls below.
-                </span>
-              </span>
-            </label>
+          <div>
+            <p className="mb-1.5 text-sm">Even out volume</p>
+            <Segmented<CompressionLevel>
+              label="Compression"
+              options={[
+                { value: "off", label: "Off" },
+                { value: "light", label: "Light" },
+                { value: "medium", label: "Medium" },
+                { value: "strong", label: "Strong" },
+              ]}
+              value={settings.compression}
+              onChange={(v) => update("compression", v)}
+            />
+          </div>
 
-            <div className={`space-y-4 ${enhance ? "" : "opacity-40 pointer-events-none"}`}>
-              <div>
-                <div className="flex justify-between text-sm">
-                  <label htmlFor="hp" className="text-slate-700">Hum reduction (high-pass)</label>
-                  <span className="text-slate-600">{settings.highpassHz} Hz</span>
-                </div>
-                <input
-                  id="hp"
-                  type="range"
-                  min={60}
-                  max={150}
-                  step={5}
-                  value={settings.highpassHz}
-                  onChange={(e) => update("highpassHz", Number(e.target.value))}
-                  className="w-full mt-1"
-                />
-                <p className="text-xs text-slate-500">Higher settings reduce low hum but may make voices sound thinner.</p>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-sm">
-                  <label htmlFor="pr" className="text-slate-700">Speech clarity</label>
-                  <span className="text-slate-600">+{settings.presenceDb.toFixed(1)} dB</span>
-                </div>
-                <input
-                  id="pr"
-                  type="range"
-                  min={0}
-                  max={5}
-                  step={0.5}
-                  value={settings.presenceDb}
-                  onChange={(e) => update("presenceDb", Number(e.target.value))}
-                  className="w-full mt-1"
-                />
-                <p className="text-xs text-slate-500">Higher settings make speech clearer but may sound harsh or sharp.</p>
-              </div>
-
-              <div>
-                <p className="text-sm text-slate-700 mb-1">Volume consistency (compression)</p>
-                <Segmented<CompressionLevel>
-                  options={[
-                    { value: "off", label: "Off" },
-                    { value: "light", label: "Light" },
-                    { value: "medium", label: "Medium" },
-                    { value: "strong", label: "Strong" },
-                  ]}
-                  value={settings.compression}
-                  onChange={(v) => update("compression", v)}
-                />
-              </div>
-
-              <div>
-                <p className="text-sm text-slate-700 mb-1">Target loudness (LUFS)</p>
-                <Segmented<number>
-                  options={[
-                    { value: -16, label: "-16 Podcast" },
-                    { value: -14, label: "-14 Social" },
-                    { value: -23, label: "-23 Broadcast" },
-                  ]}
-                  value={settings.targetLufs}
-                  onChange={(v) => update("targetLufs", v)}
-                />
-              </div>
-            </div>
-          </section>
-
-          <button
-            type="button"
-            onClick={resetSettings}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-600 hover:bg-slate-100"
-          >
-            ↺ Reset to defaults
-          </button>
+          <div>
+            <p className="mb-1.5 text-sm">Loudness target</p>
+            <Segmented<number>
+              label="Loudness target"
+              options={[
+                { value: -16, label: "Podcast" },
+                { value: -14, label: "Social" },
+                { value: -23, label: "Broadcast" },
+              ]}
+              value={settings.targetLufs}
+              onChange={(v) => update("targetLufs", v)}
+            />
+            <p className="mt-1.5 text-xs tabular-nums text-muted">{settings.targetLufs} LUFS</p>
+          </div>
         </div>
-      </aside>
+      </section>
 
-      {/* ===== Files, processing, and results ===== */}
-      <div className="md:col-span-3 space-y-5">
-        {/* Drag-and-drop area */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          onClick={() => !busy && inputRef.current?.click()}
-          className={`cursor-pointer rounded-2xl border-2 border-dashed p-8 text-center transition
-            ${dragging ? "border-blue-500 bg-blue-50" : "border-slate-300 bg-white hover:border-blue-400"}
-            ${busy ? "opacity-60 cursor-not-allowed" : ""}`}
-        >
-          <p className="text-lg font-medium text-slate-700">Drag an audio or video file here</p>
-          <p className="text-sm text-slate-500 mt-1">or click to choose a file</p>
-          <button
-            type="button"
-            disabled={busy}
-            className="mt-4 rounded-lg bg-slate-800 px-4 py-2 text-white text-sm hover:bg-slate-700 disabled:opacity-50"
-            onClick={(e) => {
-              e.stopPropagation();
-              inputRef.current?.click();
+      <button
+        type="button"
+        onClick={resetSettings}
+        className="text-xs text-muted underline underline-offset-4 hover:text-ink"
+      >
+        Reset to defaults
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="grid overflow-hidden rounded-lg border border-line bg-surface md:grid-cols-[minmax(0,1fr)_320px]">
+      {/* ===== File, processing, and results ===== */}
+      <div className="space-y-6 p-5 sm:p-8">
+        <input
+          ref={inputRef}
+          type="file"
+          accept="audio/*,video/*"
+          className="hidden"
+          onChange={(e) => handleFile(e.target.files?.[0])}
+        />
+
+        {!file ? (
+          <div
+            role="button"
+            tabIndex={0}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
             }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+            onClick={() => inputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                inputRef.current?.click();
+              }
+            }}
+            className={`flex min-h-64 cursor-pointer flex-col items-center justify-center rounded-md border-2 border-dashed px-6 py-12 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+              dragging ? "border-signal bg-signal/5" : "border-line hover:border-ink"
+            }`}
           >
-            Choose file
-          </button>
-          <input
-            ref={inputRef}
-            type="file"
-            accept="audio/*,video/*"
-            className="hidden"
-            onChange={(e) => handleFile(e.target.files?.[0])}
-          />
-          <p className="text-xs text-slate-400 mt-3">Maximum {MAX_SIZE_MB} MB</p>
-        </div>
+            <p className="text-xl font-semibold">Drop a recording here</p>
+            <p className="mt-1 text-sm text-muted">or click to choose a file</p>
+            <p className="mt-6 text-xs text-muted">
+              Audio or video, up to {MAX_SIZE_MB} MB. MP3, WAV, M4A, MP4, MOV and more.
+            </p>
+          </div>
+        ) : (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+            className={`flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border px-4 py-3 ${
+              dragging ? "border-signal bg-signal/5" : "border-line"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium" title={file.name}>
+                {file.name}
+              </p>
+              <p className="text-sm text-muted tabular-nums">
+                {formatSize(file.size)}
+                {clipDuration > 0 && `, ${formatDuration(clipDuration)}`}
+              </p>
+            </div>
+            <div className="flex gap-4 text-sm">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => inputRef.current?.click()}
+                className="text-muted underline underline-offset-4 hover:text-ink disabled:opacity-50"
+              >
+                Change file
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleReset}
+                className="text-muted underline underline-offset-4 hover:text-ink disabled:opacity-50"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        )}
 
         {warning && (
-          <div className="rounded-lg bg-amber-50 border border-amber-300 p-3 text-sm text-amber-800">
-            ⚠️ {warning}
-          </div>
+          <p className="border-l-2 border-warn pl-3 text-sm text-warn">{warning}</p>
         )}
 
         {error && (
-          <div role="alert" className="rounded-lg bg-red-50 border border-red-300 p-3 text-sm text-red-700">
-            ❌ {error}
-          </div>
+          <p role="alert" className="border-l-2 border-danger pl-3 text-sm text-danger">
+            {error}
+          </p>
         )}
 
-        {file && (
-          <div className="rounded-xl bg-white border border-slate-200 p-4">
-            <p className="text-sm text-slate-500">Selected file</p>
-            <p className="font-medium text-slate-800 break-all">{file.name}</p>
-            <p className="text-sm text-slate-500">Size: {formatSize(file.size)}</p>
-          </div>
-        )}
-
-        {file && (
-          <div className="flex gap-3">
+        {file && status !== "done" && (
+          <div className="space-y-3">
             <button
               type="button"
               onClick={handleProcess}
               disabled={busy}
-              className="flex-1 rounded-lg bg-blue-600 px-4 py-3 text-white font-medium hover:bg-blue-500 disabled:opacity-50"
+              className="w-full rounded-md bg-signal px-4 py-3 font-medium text-white transition-colors hover:bg-signal-dark disabled:cursor-wait disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
             >
-              {busy ? "Processing..." : status === "done" ? "Process again" : "Process"}
+              {busy ? "Cleaning..." : "Clean audio"}
             </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={busy}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              Cancel
-            </button>
-          </div>
-        )}
 
-        {(busy || status === "done") && (
-          <div>
-            <div className="flex justify-between text-sm text-slate-600 mb-1">
-              <span>{status === "done" ? "Processing complete" : stageLabel}</span>
-              <span>{progress}%</span>
-            </div>
-            <div className="h-3 w-full rounded-full bg-slate-200 overflow-hidden">
-              <div className="h-full bg-blue-600 transition-all" style={{ width: `${progress}%` }} />
-            </div>
-          </div>
-        )}
-
-        {info && (
-          <div className="rounded-lg bg-green-50 border border-green-300 p-3 text-sm text-green-800">
-            ✅ {info}
+            {busy && (
+              <div aria-live="polite">
+                <div className="mb-1.5 flex justify-between text-xs text-muted">
+                  <span>{stageLabel}</span>
+                  <span className="tabular-nums">{progress}%</span>
+                </div>
+                <div
+                  className="h-1 w-full bg-panel"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progress}
+                >
+                  <div className="h-full bg-signal transition-[width]" style={{ width: `${progress}%` }} />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* ===== Results: before-and-after player ===== */}
         {showResult && origUrl && (
-          <section className="space-y-2">
-            <h3 className="text-sm font-semibold text-slate-800">Results</h3>
+          <section aria-label="Result">
             {previewUrl ? (
               <ABPlayer
                 beforeUrl={origUrl}
@@ -597,13 +635,43 @@ export default function VoiceCleaner() {
                 sizeLabel={outSize > 0 ? formatSize(outSize) : ""}
               />
             ) : (
-              <div className="rounded-xl border border-stone-300 bg-[#F4F6F5] p-6 text-sm text-stone-600">
-                Preparing results...
-              </div>
+              <p className="py-10 text-center text-sm text-muted">Preparing the result...</p>
             )}
           </section>
         )}
+
+        {!file && !error && (
+          <p className="text-sm leading-relaxed text-muted">
+            Works best on speech: voice notes, interviews, lectures and phone recordings. You can change the
+            settings after cleaning and hear the difference straight away.
+          </p>
+        )}
       </div>
+
+      {/* ===== Settings ===== */}
+      <aside className="border-t border-line bg-panel/50 md:border-l md:border-t-0">
+        <button
+          type="button"
+          onClick={() => setPanelOpen((o) => !o)}
+          aria-expanded={panelOpen}
+          aria-controls="sound-settings"
+          className="flex w-full items-center justify-between px-5 py-4 text-sm font-semibold md:hidden"
+        >
+          Sound settings
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            aria-hidden="true"
+            className={`transition-transform ${panelOpen ? "rotate-180" : ""}`}
+          >
+            <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+        </button>
+        <div id="sound-settings" className={`${panelOpen ? "block" : "hidden"} px-5 pb-6 md:block md:p-6`}>
+          {settingsPanel}
+        </div>
+      </aside>
     </div>
   );
 }

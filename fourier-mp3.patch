@@ -1,0 +1,253 @@
+diff --git a/package-lock.json b/package-lock.json
+index d41a3cf..d1dfc6a 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -8,6 +8,7 @@
+       "name": "fourier",
+       "version": "0.1.0",
+       "dependencies": {
++        "@breezystack/lamejs": "^1.2.7",
+         "@sapphi-red/web-noise-suppressor": "^0.4.2",
+         "next": "16.4.6",
+         "react": "19.3.0",
+@@ -277,6 +278,12 @@
+         "node": ">=6.9.0"
+       }
+     },
++    "node_modules/@breezystack/lamejs": {
++      "version": "1.2.7",
++      "resolved": "https://registry.npmjs.org/@breezystack/lamejs/-/lamejs-1.2.7.tgz",
++      "integrity": "sha512-6wc7ck65ctA75Hq7FYHTtTvGnYs6msgdxiSUICQ+A01nVOWg6rqouZB8IdyteRlfpYYiFovkf67dIeOgWIUzTA==",
++      "license": "LGPL-3.0"
++    },
+     "node_modules/@emnapi/runtime": {
+       "version": "1.11.3",
+       "resolved": "https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.11.3.tgz",
+diff --git a/package.json b/package.json
+index 4e7ac74..ba9c58e 100644
+--- a/package.json
++++ b/package.json
+@@ -9,6 +9,7 @@
+     "lint": "eslint"
+   },
+   "dependencies": {
++    "@breezystack/lamejs": "^1.2.7",
+     "@sapphi-red/web-noise-suppressor": "^0.4.2",
+     "next": "16.4.6",
+     "react": "19.3.0",
+diff --git a/src/components/ABPlayer.tsx b/src/components/ABPlayer.tsx
+index 7550381..bb44a2b 100644
+--- a/src/components/ABPlayer.tsx
++++ b/src/components/ABPlayer.tsx
+@@ -1,8 +1,17 @@
+ "use client";
+ 
+ import { useEffect, useMemo, useRef, useState } from "react";
++import { estimateMp3Size, wavToMp3, type Mp3Bitrate } from "@/lib/mp3";
+ 
+ type Mode = "before" | "after";
++type Format = "mp3" | "wav";
++
++const MP3_KBPS: Mp3Bitrate = 192;
++
++function formatBytes(bytes: number): string {
++  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
++  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
++}
+ 
+ type Props = {
+   beforeUrl: string; // Original (mono) audio.
+@@ -251,7 +260,62 @@ export default function ABPlayer({
+     { id: "after", title: "Cleaned", sub: "Noise removed", color: INK },
+   ];
+ 
+-  const canDownload = !rendering;
++  // ---------- Download ----------
++  const [format, setFormat] = useState<Format>("mp3");
++  const [encoding, setEncoding] = useState<number | null>(null); // MP3 encode progress (0-1), null when idle.
++  const [downloadError, setDownloadError] = useState<string | null>(null);
++  const mp3CacheRef = useRef<{ src: string; url: string } | null>(null); // Reuse the MP3 until settings change.
++
++  // Free the cached MP3 when the processed audio changes or the player unmounts.
++  useEffect(() => {
++    return () => {
++      if (mp3CacheRef.current) {
++        URL.revokeObjectURL(mp3CacheRef.current.url);
++        mp3CacheRef.current = null;
++      }
++    };
++  }, [afterUrl]);
++
++  const canDownload = !rendering && encoding === null;
++  const baseName = downloadName.replace(/\.wav$/i, "");
++  const sizeHint =
++    format === "wav" ? sizeLabel : duration > 0 ? `about ${formatBytes(estimateMp3Size(duration, MP3_KBPS))}` : "";
++
++  function saveFile(url: string, name: string) {
++    const a = document.createElement("a");
++    a.href = url;
++    a.download = name;
++    document.body.appendChild(a);
++    a.click();
++    a.remove();
++  }
++
++  async function handleDownload() {
++    if (!canDownload) return;
++    setDownloadError(null);
++    if (format === "wav") {
++      saveFile(afterUrl, `${baseName}.wav`);
++      return;
++    }
++    if (mp3CacheRef.current?.src === afterUrl) {
++      saveFile(mp3CacheRef.current.url, `${baseName}.mp3`);
++      return;
++    }
++    setEncoding(0);
++    try {
++      const wav = await (await fetch(afterUrl)).blob();
++      const mp3 = await wavToMp3(wav, MP3_KBPS, (r) => setEncoding(r));
++      const url = URL.createObjectURL(mp3);
++      if (mp3CacheRef.current) URL.revokeObjectURL(mp3CacheRef.current.url);
++      mp3CacheRef.current = { src: afterUrl, url };
++      saveFile(url, `${baseName}.mp3`);
++    } catch (e) {
++      console.error(e);
++      setDownloadError("Could not create the MP3 file. Download the WAV instead.");
++    } finally {
++      setEncoding(null);
++    }
++  }
+ 
+   return (
+     <div className="space-y-4">
+@@ -344,25 +408,65 @@ export default function ABPlayer({
+           : "Where the gray original rises above the blue, that is noise that was removed. Switch versions while playing to compare at the same moment."}
+       </p>
+ 
+-      <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
++      <div className="space-y-3 border-t border-line pt-4">
+         <div className="space-y-0.5 text-xs text-muted">
+           {note && <p className="tabular-nums">{note}</p>}
+           {leveled && <p>Volume was normalized, so the cleaned version may sound louder.</p>}
+-          <p>WAV, about 5.5 MB per minute.</p>
+         </div>
+-        <a
+-          href={canDownload ? afterUrl : undefined}
+-          download={downloadName}
+-          aria-disabled={!canDownload}
+-          onClick={(e) => {
+-            if (!canDownload) e.preventDefault(); // Disable downloads while rendering.
+-          }}
+-          className={`shrink-0 rounded-md px-5 py-3 text-center font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+-            canDownload ? "bg-signal hover:bg-signal-dark" : "cursor-not-allowed bg-original"
+-          }`}
+-        >
+-          Download WAV{sizeLabel && ` (${sizeLabel})`}
+-        </a>
++
++        <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
++          <div role="radiogroup" aria-label="File format" className="flex border border-line">
++            {(
++              [
++                { id: "mp3", label: "MP3", sub: "Smaller" },
++                { id: "wav", label: "WAV", sub: "Lossless" },
++              ] as const
++            ).map((f, i) => {
++              const active = format === f.id;
++              return (
++                <button
++                  key={f.id}
++                  type="button"
++                  role="radio"
++                  aria-checked={active}
++                  disabled={encoding !== null}
++                  onClick={() => setFormat(f.id)}
++                  className={`flex-1 px-4 py-1.5 text-left transition-colors disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-signal sm:flex-none ${
++                    i > 0 ? "border-l border-line" : ""
++                  } ${active ? "bg-panel" : "hover:bg-panel/60"}`}
++                >
++                  <span className={`block text-sm ${active ? "font-semibold" : "text-muted"}`}>{f.label}</span>
++                  <span className="block text-xs text-muted">{f.sub}</span>
++                </button>
++              );
++            })}
++          </div>
++
++          <button
++            type="button"
++            onClick={handleDownload}
++            disabled={!canDownload}
++            className={`flex-1 rounded-md px-5 py-3 text-center font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
++              canDownload ? "bg-signal hover:bg-signal-dark" : "cursor-not-allowed bg-original"
++            }`}
++          >
++            {encoding !== null
++              ? `Creating MP3... ${Math.round(encoding * 100)}%`
++              : `Download ${format.toUpperCase()}${sizeHint ? ` (${sizeHint})` : ""}`}
++          </button>
++        </div>
++
++        <p className="text-xs text-muted">
++          {format === "mp3"
++            ? `MP3 at ${MP3_KBPS} kbps works everywhere and is about 7 times smaller than WAV.`
++            : "WAV keeps full quality but is large, about 5.5 MB per minute."}
++        </p>
++
++        {downloadError && (
++          <p role="alert" className="border-l-2 border-danger pl-3 text-sm text-danger">
++            {downloadError}
++          </p>
++        )}
+       </div>
+     </div>
+   );
+diff --git a/src/lib/mp3.ts b/src/lib/mp3.ts
+new file mode 100644
+index 0000000..44df28a
+--- /dev/null
++++ b/src/lib/mp3.ts
+@@ -0,0 +1,43 @@
++// MP3 export, encoded in the browser with lamejs.
++// Input is the 16-bit mono WAV produced by encodeWav() in ./wav.ts.
++
++import { Mp3Encoder } from "@breezystack/lamejs";
++
++const WAV_HEADER_BYTES = 44; // encodeWav() always writes a 44-byte header.
++const FRAME = 1152; // Samples per MP3 frame.
++const FRAMES_PER_CHUNK = 200; // About 5 seconds of 48 kHz audio between UI updates.
++
++export type Mp3Bitrate = 128 | 192 | 320;
++
++export async function wavToMp3(
++  wav: Blob,
++  kbps: Mp3Bitrate = 192,
++  onProgress?: (ratio: number) => void
++): Promise<Blob> {
++  const buffer = await wav.arrayBuffer();
++  const view = new DataView(buffer);
++  const sampleRate = view.getUint32(24, true);
++  const samples = new Int16Array(buffer, WAV_HEADER_BYTES, (buffer.byteLength - WAV_HEADER_BYTES) >> 1);
++
++  const encoder = new Mp3Encoder(1, sampleRate, kbps);
++  const parts: Uint8Array[] = [];
++  const chunkSize = FRAME * FRAMES_PER_CHUNK;
++
++  for (let i = 0; i < samples.length; i += chunkSize) {
++    const out = encoder.encodeBuffer(samples.subarray(i, i + chunkSize));
++    if (out.length > 0) parts.push(out);
++    onProgress?.(Math.min(1, (i + chunkSize) / samples.length));
++    // Yield to the browser so the page stays responsive on long files.
++    await new Promise((r) => setTimeout(r, 0));
++  }
++
++  const tail = encoder.flush();
++  if (tail.length > 0) parts.push(tail);
++
++  return new Blob(parts as BlobPart[], { type: "audio/mpeg" });
++}
++
++// Rough output size in bytes for a given duration and bitrate.
++export function estimateMp3Size(durationSec: number, kbps: Mp3Bitrate): number {
++  return Math.round((durationSec * kbps * 1000) / 8);
++}

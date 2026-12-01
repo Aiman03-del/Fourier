@@ -1,8 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { estimateMp3Size, wavToMp3, type Mp3Bitrate } from "@/lib/mp3";
 
 type Mode = "before" | "after";
+type Format = "mp3" | "wav";
+
+const MP3_KBPS: Mp3Bitrate = 192;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 type Props = {
   beforeUrl: string; // Original (mono) audio.
@@ -18,8 +27,8 @@ type Props = {
 };
 
 // ---------- Design constants ----------
-const INK = "#0E4F4A"; // "After": dark teal.
-const STONE = "#B7AFA3"; // "Before": stone gray.
+const INK = "#2341d6"; // "After": signal blue (matches --signal).
+const STONE = "#a1a9b5"; // "Before": neutral gray (matches --original).
 const H = 96; // Waveform height (px).
 const BAR = 2; // Width of each bar.
 const STEP = 3; // Distance between bars.
@@ -247,14 +256,69 @@ export default function ABPlayer({
   });
 
   const tabs: { id: Mode; title: string; sub: string; color: string }[] = [
-    { id: "before", title: "Before", sub: "Original recording", color: STONE },
-    { id: "after", title: "After", sub: "Noise reduced", color: INK },
+    { id: "before", title: "Original", sub: "As recorded", color: STONE },
+    { id: "after", title: "Cleaned", sub: "Noise removed", color: INK },
   ];
 
-  const canDownload = !rendering;
+  // ---------- Download ----------
+  const [format, setFormat] = useState<Format>("mp3");
+  const [encoding, setEncoding] = useState<number | null>(null); // MP3 encode progress (0-1), null when idle.
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const mp3CacheRef = useRef<{ src: string; url: string } | null>(null); // Reuse the MP3 until settings change.
+
+  // Free the cached MP3 when the processed audio changes or the player unmounts.
+  useEffect(() => {
+    return () => {
+      if (mp3CacheRef.current) {
+        URL.revokeObjectURL(mp3CacheRef.current.url);
+        mp3CacheRef.current = null;
+      }
+    };
+  }, [afterUrl]);
+
+  const canDownload = !rendering && encoding === null;
+  const baseName = downloadName.replace(/\.wav$/i, "");
+  const sizeHint =
+    format === "wav" ? sizeLabel : duration > 0 ? `about ${formatBytes(estimateMp3Size(duration, MP3_KBPS))}` : "";
+
+  function saveFile(url: string, name: string) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function handleDownload() {
+    if (!canDownload) return;
+    setDownloadError(null);
+    if (format === "wav") {
+      saveFile(afterUrl, `${baseName}.wav`);
+      return;
+    }
+    if (mp3CacheRef.current?.src === afterUrl) {
+      saveFile(mp3CacheRef.current.url, `${baseName}.mp3`);
+      return;
+    }
+    setEncoding(0);
+    try {
+      const wav = await (await fetch(afterUrl)).blob();
+      const mp3 = await wavToMp3(wav, MP3_KBPS, (r) => setEncoding(r));
+      const url = URL.createObjectURL(mp3);
+      if (mp3CacheRef.current) URL.revokeObjectURL(mp3CacheRef.current.url);
+      mp3CacheRef.current = { src: afterUrl, url };
+      saveFile(url, `${baseName}.mp3`);
+    } catch (e) {
+      console.error(e);
+      setDownloadError("Could not create the MP3 file. Download the WAV instead.");
+    } finally {
+      setEncoding(null);
+    }
+  }
 
   return (
-    <div className="rounded-xl border border-stone-300 bg-[#F4F6F5] p-4 space-y-4">
+    <div className="space-y-4">
       {/* Hidden audio elements used for playback. */}
       <audio ref={beforeRef} src={beforeUrl} preload="auto" {...bind("before")} />
       <audio
@@ -270,33 +334,41 @@ export default function ABPlayer({
         }}
       />
 
-      {/* Before / after switch */}
-      <div
-        role="radiogroup"
-        aria-label="Choose audio version"
-        className="grid grid-cols-2 gap-1 rounded-lg bg-stone-200/70 p-1"
-      >
-        {tabs.map((t) => {
-          const active = mode === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => switchTo(t.id)}
-              className={`rounded-md px-3 py-2 text-left transition-colors ${
-                active ? "bg-white ring-1 ring-stone-300" : "hover:bg-white/60"
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: t.color }} />
-                <span className="text-sm font-semibold text-stone-900">{t.title}</span>
-              </span>
-              <span className="mt-0.5 block text-xs text-stone-500">{t.sub}</span>
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label={playing ? "Pause" : "Play"}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-ink text-white hover:bg-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+        >
+          {playing ? <PauseIcon /> : <PlayIcon />}
+        </button>
+        <p className="mr-auto text-lg font-semibold tabular-nums">
+          {fmt(time)} <span className="font-normal text-muted">/ {fmt(duration)}</span>
+        </p>
+
+        {/* Original / cleaned switch */}
+        <div role="radiogroup" aria-label="Choose audio version" className="flex border border-line">
+          {tabs.map((t, i) => {
+            const active = mode === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                title={t.sub}
+                onClick={() => switchTo(t.id)}
+                className={`flex items-center gap-2 px-3 py-2 text-sm transition-colors focus-visible:relative focus-visible:outline-2 focus-visible:outline-signal ${
+                  i > 0 ? "border-l border-line" : ""
+                } ${active ? "bg-panel font-semibold" : "text-muted hover:text-ink"}`}
+              >
+                <span className="h-2 w-2 rounded-full" style={{ background: t.color }} />
+                {t.title}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Click or drag the waveform to seek. */}
@@ -324,64 +396,78 @@ export default function ABPlayer({
         onPointerCancel={() => {
           draggingRef.current = false;
         }}
-        className="cursor-pointer touch-pan-y select-none rounded-lg bg-white ring-1 ring-stone-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E4F4A]"
+        className="cursor-pointer touch-pan-y select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-signal"
         style={{ height: H }}
       >
         <canvas ref={canvasRef} style={{ width: "100%", height: H, display: "block" }} />
       </div>
 
-      {/* Play button and time */}
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={togglePlay}
-          aria-label={playing ? "Pause" : "Play"}
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0E4F4A] text-white hover:bg-[#0B3F3B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E4F4A]"
-        >
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <div className="min-w-0 flex-1">
-          <p className="text-lg font-semibold tabular-nums text-stone-900">
-            {fmt(time)} <span className="font-normal text-stone-400">/ {fmt(duration)}</span>
-          </p>
-          <p className="text-xs text-stone-500">
-            {mode === "after" ? "Listening to the noise-reduced version" : "Listening to the original recording"}
-          </p>
+      <p className="text-xs leading-relaxed text-muted">
+        {rendering
+          ? "Applying your new settings..."
+          : "Where the gray original rises above the blue, that is noise that was removed. Switch versions while playing to compare at the same moment."}
+      </p>
+
+      <div className="space-y-3 border-t border-line pt-4">
+        <div className="space-y-0.5 text-xs text-muted">
+          {note && <p className="tabular-nums">{note}</p>}
+          {leveled && <p>Volume was normalized, so the cleaned version may sound louder.</p>}
         </div>
-        {rendering && <span className="text-xs text-[#0E4F4A]">Updating...</span>}
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
+          <div role="radiogroup" aria-label="File format" className="flex border border-line">
+            {(
+              [
+                { id: "mp3", label: "MP3", sub: "Smaller" },
+                { id: "wav", label: "WAV", sub: "Lossless" },
+              ] as const
+            ).map((f, i) => {
+              const active = format === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={encoding !== null}
+                  onClick={() => setFormat(f.id)}
+                  className={`flex-1 px-4 py-1.5 text-left transition-colors disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-signal sm:flex-none ${
+                    i > 0 ? "border-l border-line" : ""
+                  } ${active ? "bg-panel" : "hover:bg-panel/60"}`}
+                >
+                  <span className={`block text-sm ${active ? "font-semibold" : "text-muted"}`}>{f.label}</span>
+                  <span className="block text-xs text-muted">{f.sub}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={!canDownload}
+            className={`flex-1 rounded-md px-5 py-3 text-center font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+              canDownload ? "bg-signal hover:bg-signal-dark" : "cursor-not-allowed bg-original"
+            }`}
+          >
+            {encoding !== null
+              ? `Creating MP3... ${Math.round(encoding * 100)}%`
+              : `Download ${format.toUpperCase()}${sizeHint ? ` (${sizeHint})` : ""}`}
+          </button>
+        </div>
+
+        <p className="text-xs text-muted">
+          {format === "mp3"
+            ? `MP3 at ${MP3_KBPS} kbps works everywhere and is about 7 times smaller than WAV.`
+            : "WAV keeps full quality but is large, about 5.5 MB per minute."}
+        </p>
+
+        {downloadError && (
+          <p role="alert" className="border-l-2 border-danger pl-3 text-sm text-danger">
+            {downloadError}
+          </p>
+        )}
       </div>
-
-      <p className="text-xs text-stone-500">
-        Click anywhere on the waveform to seek. Switching between versions during playback continues
-        from the same position. Noise reduction is visible where the gray waveform extends beyond
-        the green one.
-      </p>
-
-      {/* Information */}
-      {(note || leveled) && (
-        <div className="space-y-1 text-xs text-stone-500">
-          {note && <p>{note}</p>}
-          {leveled && <p>Volume was normalized, so the processed audio may sound louder than the original.</p>}
-        </div>
-      )}
-
-      {/* Download */}
-      <a
-        href={canDownload ? afterUrl : undefined}
-        download={downloadName}
-        aria-disabled={!canDownload}
-        onClick={(e) => {
-          if (!canDownload) e.preventDefault(); // Disable downloads while rendering.
-        }}
-        className={`block w-full rounded-lg px-4 py-3 text-center font-medium text-white ${
-          canDownload ? "bg-[#0E4F4A] hover:bg-[#0B3F3B]" : "cursor-not-allowed bg-stone-400"
-        }`}
-      >
-        Download WAV{sizeLabel && ` (${sizeLabel})`}
-      </a>
-      <p className="text-center text-xs text-stone-500">
-        WAV files are large (about 5.5 MB per minute). MP3 export may be added later.
-      </p>
     </div>
   );
 }
