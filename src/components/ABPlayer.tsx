@@ -5,24 +5,24 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type Mode = "before" | "after";
 
 type Props = {
-  beforeUrl: string; // আসল (মনো) অডিও
-  afterUrl: string; // প্রসেস করা অডিও
+  beforeUrl: string; // Original (mono) audio.
+  afterUrl: string; // Processed audio.
   beforePeaks: Float32Array | null;
   afterPeaks: Float32Array | null;
-  duration: number; // সেকেন্ড
-  rendering: boolean; // সেটিং বদলে নতুন করে বানানো হচ্ছে কিনা
-  note: string | null; // লাউডনেসের তথ্য
-  leveled: boolean; // এনহান্সমেন্ট চালু কিনা (ভলিউম সমান করা হয়েছে কিনা)
+  duration: number; // Duration in seconds.
+  rendering: boolean; // Whether a new version is being rendered after settings change.
+  note: string | null; // Loudness information.
+  leveled: boolean; // Whether enhancement is enabled (volume is normalized).
   downloadName: string;
   sizeLabel: string;
 };
 
-// ---------- ডিজাইন ধ্রুবক ----------
-const INK = "#0E4F4A"; // "পরে": গাঢ় টিল
-const STONE = "#B7AFA3"; // "আগে": পাথুরে ধূসর
-const H = 96; // তরঙ্গের উচ্চতা (px)
-const BAR = 2; // প্রতিটি দণ্ডের প্রস্থ
-const STEP = 3; // দণ্ড থেকে দণ্ডের দূরত্ব
+// ---------- Design constants ----------
+const INK = "#0E4F4A"; // "After": dark teal.
+const STONE = "#B7AFA3"; // "Before": stone gray.
+const H = 96; // Waveform height (px).
+const BAR = 2; // Width of each bar.
+const STEP = 3; // Distance between bars.
 
 function fmt(t: number): string {
   if (!isFinite(t) || t < 0) t = 0;
@@ -31,8 +31,8 @@ function fmt(t: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-// peaks -> কলাম অনুযায়ী উচ্চতা (০-১), নিজের সর্বোচ্চ দিয়ে স্কেল করা।
-// sqrt দিয়ে নিচু অংশ একটু বড় দেখাই, যাতে নয়েজের স্তর চোখে পড়ে।
+// Convert peaks to column heights (0-1), scaled to the maximum peak.
+// The square root makes quiet sections more visible so noise levels are easier to compare.
 function toColumns(peaks: Float32Array | null, cols: number): Float32Array | null {
   if (!peaks || cols <= 0) return null;
   const out = new Float32Array(cols);
@@ -89,14 +89,14 @@ export default function ABPlayer({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
-  const modeRef = useRef<Mode>("after"); // ইভেন্ট হ্যান্ডলারের জন্য সর্বশেষ মোড
-  const wantPlayRef = useRef(false); // ইউজার কি চালাতে চেয়েছে (অডিও রিলোডের পরে আবার চালাতে)
-  const timeRef = useRef(0); // সর্বশেষ জানা সময়
+  const modeRef = useRef<Mode>("after"); // Latest mode for event handlers.
+  const wantPlayRef = useRef(false); // Whether playback should resume after audio reloads.
+  const timeRef = useRef(0); // Most recently known playback position.
   const draggingRef = useRef(false);
 
   const activeEl = () => (modeRef.current === "after" ? afterRef.current : beforeRef.current);
 
-  // ---------- তরঙ্গের প্রস্থ মাপা ----------
+  // ---------- Measure waveform width ----------
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -105,7 +105,7 @@ export default function ABPlayer({
     return () => ro.disconnect();
   }, []);
 
-  // ---------- চলার সময় প্লেহেড আপডেট ----------
+  // ---------- Update the playhead during playback ----------
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
@@ -121,17 +121,17 @@ export default function ABPlayer({
     return () => cancelAnimationFrame(raf);
   }, [playing]);
 
-  // ---------- তরঙ্গের কলাম ----------
+  // ---------- Waveform columns ----------
   const cols = Math.floor(width / STEP);
   const beforeCols = useMemo(() => toColumns(beforePeaks, cols), [beforePeaks, cols]);
   const afterCols = useMemo(() => toColumns(afterPeaks, cols), [afterPeaks, cols]);
 
-  // ---------- ক্যানভাসে আঁকা ----------
+  // ---------- Draw the waveform ----------
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || width <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = width * dpr; // প্রস্থ বদলালে ক্যানভাস নিজে মুছে যায়
+    canvas.width = width * dpr; // Resizing clears the canvas.
     canvas.height = H * dpr;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -140,12 +140,12 @@ export default function ABPlayer({
     const mid = H / 2;
     const playX = duration > 0 ? Math.min(1, time / duration) * width : 0;
 
-    // মাঝের পাতলা রেখা
+    // Thin center line.
     ctx.globalAlpha = 0.5;
     ctx.fillStyle = STONE;
     ctx.fillRect(0, mid - 0.5, width, 1);
 
-    // সক্রিয়টি পূর্ণ রঙে, নিষ্ক্রিয়টি ফিকে; সক্রিয়টি সবার উপরে আঁকি
+    // Draw the active waveform in full color and on top; fade the inactive one.
     const drawSet = (c: Float32Array | null, color: string, active: boolean) => {
       if (!c) return;
       const played = active ? 1 : 0.35;
@@ -166,7 +166,7 @@ export default function ABPlayer({
       drawSet(beforeCols, STONE, true);
     }
 
-    // প্লেহেড
+    // Playhead.
     if (duration > 0) {
       ctx.globalAlpha = 1;
       ctx.fillStyle = INK;
@@ -174,7 +174,7 @@ export default function ABPlayer({
     }
   }, [width, time, mode, beforeCols, afterCols, duration]);
 
-  // ---------- নিয়ন্ত্রণ ----------
+  // ---------- Controls ----------
   function seekTo(t: number) {
     const clamped = Math.min(Math.max(0, t), duration);
     const el = activeEl();
@@ -197,7 +197,7 @@ export default function ABPlayer({
     }
   }
 
-  // আগে/পরে বদল: একই সময় থেকে অন্যটি চালাই
+  // Switch between versions at the same playback position.
   function switchTo(next: Mode) {
     if (next === modeRef.current) return;
     const from = activeEl();
@@ -207,7 +207,7 @@ export default function ABPlayer({
     const wasPlaying = !from.paused;
     from.pause();
     to.currentTime = t;
-    modeRef.current = next; // আগে বদলাই, যাতে পুরনোটির pause ইভেন্ট উপেক্ষিত হয়
+    modeRef.current = next; // Update first so the old audio's pause event is ignored.
     setMode(next);
     if (wasPlaying) to.play().catch(() => {});
   }
@@ -230,7 +230,7 @@ export default function ABPlayer({
     e.preventDefault();
   }
 
-  // দুটি অডিও এলিমেন্টের ইভেন্ট: শুধু সক্রিয়টির ইভেন্ট গ্রহণ করি
+  // Handle events from both audio elements, but only respond to the active one.
   const bind = (which: Mode) => ({
     onPlay: () => {
       if (modeRef.current === which) setPlaying(true);
@@ -247,15 +247,15 @@ export default function ABPlayer({
   });
 
   const tabs: { id: Mode; title: string; sub: string; color: string }[] = [
-    { id: "before", title: "আগে", sub: "আসল রেকর্ডিং", color: STONE },
-    { id: "after", title: "পরে", sub: "নয়েজ সরানো", color: INK },
+    { id: "before", title: "Before", sub: "Original recording", color: STONE },
+    { id: "after", title: "After", sub: "Noise reduced", color: INK },
   ];
 
   const canDownload = !rendering;
 
   return (
     <div className="rounded-xl border border-stone-300 bg-[#F4F6F5] p-4 space-y-4">
-      {/* লুকানো অডিও এলিমেন্ট (দেখা যায় না, শুধু শব্দ চালায়) */}
+      {/* Hidden audio elements used for playback. */}
       <audio ref={beforeRef} src={beforeUrl} preload="auto" {...bind("before")} />
       <audio
         ref={afterRef}
@@ -263,17 +263,17 @@ export default function ABPlayer({
         preload="auto"
         {...bind("after")}
         onLoadedMetadata={(e) => {
-          // সেটিং বদলে নতুন অডিও এলে আগের সময়ে ফিরি এবং চলছিল হলে আবার চালাই
+          // Restore the previous position and resume playback when updated audio loads.
           const el = e.currentTarget;
           if (timeRef.current > 0) el.currentTime = Math.min(timeRef.current, el.duration || timeRef.current);
           if (modeRef.current === "after" && wantPlayRef.current) el.play().catch(() => {});
         }}
       />
 
-      {/* আগে / পরে সুইচ */}
+      {/* Before / after switch */}
       <div
         role="radiogroup"
-        aria-label="কোনটি শুনবেন"
+        aria-label="Choose audio version"
         className="grid grid-cols-2 gap-1 rounded-lg bg-stone-200/70 p-1"
       >
         {tabs.map((t) => {
@@ -299,12 +299,12 @@ export default function ABPlayer({
         })}
       </div>
 
-      {/* তরঙ্গ: ক্লিক বা টেনে সিক */}
+      {/* Click or drag the waveform to seek. */}
       <div
         ref={boxRef}
         role="slider"
         tabIndex={0}
-        aria-label="অডিওর অবস্থান"
+        aria-label="Audio position"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
         aria-valuenow={Math.round(time)}
@@ -330,12 +330,12 @@ export default function ABPlayer({
         <canvas ref={canvasRef} style={{ width: "100%", height: H, display: "block" }} />
       </div>
 
-      {/* প্লে বাটন + সময় */}
+      {/* Play button and time */}
       <div className="flex items-center gap-3">
         <button
           type="button"
           onClick={togglePlay}
-          aria-label={playing ? "থামান" : "চালান"}
+          aria-label={playing ? "Pause" : "Play"}
           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0E4F4A] text-white hover:bg-[#0B3F3B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E4F4A]"
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
@@ -345,41 +345,42 @@ export default function ABPlayer({
             {fmt(time)} <span className="font-normal text-stone-400">/ {fmt(duration)}</span>
           </p>
           <p className="text-xs text-stone-500">
-            {mode === "after" ? "পরিষ্কার করা সংস্করণ শুনছেন" : "আসল রেকর্ডিং শুনছেন"}
+            {mode === "after" ? "Listening to the noise-reduced version" : "Listening to the original recording"}
           </p>
         </div>
-        {rendering && <span className="text-xs text-[#0E4F4A]">আপডেট হচ্ছে…</span>}
+        {rendering && <span className="text-xs text-[#0E4F4A]">Updating...</span>}
       </div>
 
       <p className="text-xs text-stone-500">
-        তরঙ্গে ক্লিক করে যেকোনো জায়গা থেকে শুনুন। চলার সময় আগে/পরে বদলালে একই জায়গা থেকে চলতে থাকবে।
-        ধূসর অংশ সবুজের নিচ থেকে বেরিয়ে থাকলে সেখানে নয়েজ কমেছে।
+        Click anywhere on the waveform to seek. Switching between versions during playback continues
+        from the same position. Noise reduction is visible where the gray waveform extends beyond
+        the green one.
       </p>
 
-      {/* তথ্য */}
+      {/* Information */}
       {(note || leveled) && (
         <div className="space-y-1 text-xs text-stone-500">
           {note && <p>{note}</p>}
-          {leveled && <p>ভলিউম সমান করা হয়েছে, তাই “পরে” আসলের চেয়ে জোরে শোনাতে পারে।</p>}
+          {leveled && <p>Volume was normalized, so the processed audio may sound louder than the original.</p>}
         </div>
       )}
 
-      {/* ডাউনলোড */}
+      {/* Download */}
       <a
         href={canDownload ? afterUrl : undefined}
         download={downloadName}
         aria-disabled={!canDownload}
         onClick={(e) => {
-          if (!canDownload) e.preventDefault(); // আপডেট চলার সময় ডাউনলোড বন্ধ
+          if (!canDownload) e.preventDefault(); // Disable downloads while rendering.
         }}
         className={`block w-full rounded-lg px-4 py-3 text-center font-medium text-white ${
           canDownload ? "bg-[#0E4F4A] hover:bg-[#0B3F3B]" : "cursor-not-allowed bg-stone-400"
         }`}
       >
-        WAV ডাউনলোড করুন{sizeLabel && ` (${sizeLabel})`}
+        Download WAV{sizeLabel && ` (${sizeLabel})`}
       </a>
       <p className="text-center text-xs text-stone-500">
-        WAV ফাইল বড় হয়, প্রতি মিনিটে প্রায় ৫.৫ MB। MP3 অপশন পরে যোগ হবে।
+        WAV files are large (about 5.5 MB per minute). MP3 export may be added later.
       </p>
     </div>
   );

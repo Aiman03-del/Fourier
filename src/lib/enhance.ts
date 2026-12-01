@@ -1,17 +1,17 @@
-// ভয়েস এনহান্সমেন্ট: ফিল্টার + কম্প্রেসার + লাউডনেস নরমালাইজ + লিমিটার
-// সব কাজ ব্রাউজারে, ৪৮kHz মনো সিগন্যালের উপর।
+// Voice enhancement: filters + compression + loudness normalization + limiting.
+// All processing runs in the browser on a 48 kHz mono signal.
 
 import { TARGET_SAMPLE_RATE } from "./audio";
 import { estimateDelay } from "./denoise";
 
-// ---------- সেটিংসের ধরন ----------
+// ---------- Settings types ----------
 export type CompressionLevel = "off" | "light" | "medium" | "strong";
 
 export type EnhanceSettings = {
-  highpassHz: number; // এর নিচের ফ্রিকোয়েন্সি কাটে (৬০-১৫০)
-  presenceDb: number; // ৩kHz-এ বুস্ট (০-৫ dB)
-  compression: CompressionLevel; // জোরে-আস্তের ব্যবধান কমানো
-  targetLufs: number; // লক্ষ্য লাউডনেস
+  highpassHz: number; // Cuts frequencies below this range (60-150 Hz).
+  presenceDb: number; // Boost at 3 kHz (0-5 dB).
+  compression: CompressionLevel; // Reduces the difference between loud and quiet sections.
+  targetLufs: number; // Target loudness.
 };
 
 export const DEFAULT_ENHANCE: EnhanceSettings = {
@@ -21,61 +21,61 @@ export const DEFAULT_ENHANCE: EnhanceSettings = {
   targetLufs: -14,
 };
 
-// কম্প্রেশনের মাত্রা অনুযায়ী কম্প্রেসারের মান
+// Compressor settings for each compression level.
 const COMPRESSION = {
   light: { threshold: -20, knee: 20, ratio: 2 },
   medium: { threshold: -24, knee: 20, ratio: 3 },
   strong: { threshold: -28, knee: 12, ratio: 5 },
 } as const;
 
-// ---------- রেডিমেড প্রিসেট ----------
+// ---------- Presets ----------
 export type Preset = {
   id: string;
   label: string;
   desc: string;
-  strength: number; // নয়েজ রিমুভালের মাত্রা (০-১০০)
+  strength: number; // Noise reduction amount (0-100).
   settings: EnhanceSettings;
 };
 
 export const PRESETS: Preset[] = [
   {
     id: "balanced",
-    label: "সুষম",
-    desc: "বেশিরভাগ রেকর্ডিংয়ের জন্য (ডিফল্ট)",
+    label: "Balanced",
+    desc: "For most recordings (default).",
     strength: 80,
     settings: { ...DEFAULT_ENHANCE },
   },
   {
     id: "podcast",
-    label: "পডকাস্ট",
-    desc: "কথাবার্তা, সমান ও আরামদায়ক ভলিউম",
+    label: "Podcast",
+    desc: "Clear speech with consistent, comfortable volume.",
     strength: 80,
     settings: { highpassHz: 80, presenceDb: 2, compression: "medium", targetLufs: -16 },
   },
   {
     id: "social",
-    label: "ভিডিও/সোশ্যাল",
-    desc: "YouTube/Facebook-এর জন্য জোরালো ও স্পষ্ট",
+    label: "Video / Social",
+    desc: "Loud and clear audio for YouTube and Facebook.",
     strength: 90,
     settings: { highpassHz: 100, presenceDb: 3, compression: "strong", targetLufs: -14 },
   },
   {
     id: "phone",
-    label: "ফোন রেকর্ডিং",
-    desc: "ফোনের মাইকে ঘরোয়া রেকর্ডিং, নয়েজ বেশি কমায়",
+    label: "Phone Recording",
+    desc: "For indoor phone recordings; reduces more noise.",
     strength: 90,
     settings: { highpassHz: 110, presenceDb: 1.5, compression: "medium", targetLufs: -16 },
   },
   {
     id: "natural",
-    label: "প্রাকৃতিক",
-    desc: "হালকা প্রসেস, কণ্ঠ আসলের কাছাকাছি",
+    label: "Natural",
+    desc: "Light processing that keeps the voice close to the original.",
     strength: 60,
     settings: { highpassHz: 70, presenceDb: 1, compression: "light", targetLufs: -16 },
   },
 ];
 
-// দুটি সেটিং একই কিনা (কোন প্রিসেট সক্রিয় তা বোঝার জন্য)
+// Checks whether two settings match, to identify the active preset.
 export function sameSettings(a: EnhanceSettings, b: EnhanceSettings): boolean {
   return (
     a.highpassHz === b.highpassHz &&
@@ -85,21 +85,21 @@ export function sameSettings(a: EnhanceSettings, b: EnhanceSettings): boolean {
   );
 }
 
-// ---------- অভ্যন্তরীণ ধ্রুবক ----------
-const PRESENCE_HZ = 3000; // স্পষ্টতার ফ্রিকোয়েন্সি
-const CEILING = 0.891; // লিমিটারের সীমা = -1 dBFS
-const MAX_BOOST_DB = 30; // খুব নিচু রেকর্ডিংয়ে সর্বোচ্চ কতটা বাড়ানো হবে
-const LIMITER_LOOKAHEAD = 240; // ৫ ms (৪৮kHz-এ)
-const PAD = 2400; // কম্প্রেসারের ডিলের জন্য বাড়তি রেন্ডার
+// ---------- Internal constants ----------
+const PRESENCE_HZ = 3000; // Frequency used to improve speech clarity.
+const CEILING = 0.891; // Limiter ceiling = -1 dBFS.
+const MAX_BOOST_DB = 30; // Maximum boost for very quiet recordings.
+const LIMITER_LOOKAHEAD = 240; // 5 ms at 48 kHz.
+const PAD = 2400; // Extra render length to account for compressor latency.
 
 export type EnhanceResult = {
   samples: Float32Array;
-  loudnessBefore: number; // নরমালাইজের আগে (LUFS)
-  loudnessAfter: number; // লিমিটারের পরে (LUFS)
-  gainDb: number; // প্রয়োগ করা গেইন
+  loudnessBefore: number; // Before normalization (LUFS).
+  loudnessAfter: number; // After limiting (LUFS).
+  gainDb: number; // Applied gain.
 };
 
-// ---------- ১) ফিল্টার + কম্প্রেসার (Web Audio, OfflineAudioContext) ----------
+// ---------- 1) Filters and compression (Web Audio, OfflineAudioContext) ----------
 async function applyFilters(input: Float32Array, s: EnhanceSettings): Promise<Float32Array> {
   const n = input.length;
   const ctx = new OfflineAudioContext(1, n + PAD, TARGET_SAMPLE_RATE);
@@ -109,13 +109,13 @@ async function applyFilters(input: Float32Array, s: EnhanceSettings): Promise<Fl
   const source = ctx.createBufferSource();
   source.buffer = buffer;
 
-  // হাই-পাস: কম ফ্রিকোয়েন্সির গুনগুন কাটে
+  // High-pass filter removes low-frequency hum.
   const highpass = ctx.createBiquadFilter();
   highpass.type = "highpass";
   highpass.frequency.value = s.highpassHz;
   highpass.Q.value = 0.707;
 
-  // প্রেজেন্স বুস্ট: কথা আরও স্পষ্ট শোনায় (০ dB হলে কোনো পরিবর্তন করে না)
+  // Presence boost makes speech clearer (0 dB leaves the signal unchanged).
   const presence = ctx.createBiquadFilter();
   presence.type = "peaking";
   presence.frequency.value = PRESENCE_HZ;
@@ -126,14 +126,14 @@ async function applyFilters(input: Float32Array, s: EnhanceSettings): Promise<Fl
   highpass.connect(presence);
 
   if (s.compression === "off") {
-    // কম্প্রেশন বন্ধ: সরাসরি আউটপুটে (ডিলে নেই)
+    // Bypass the compressor when compression is off; this adds no latency.
     presence.connect(ctx.destination);
     source.start();
     const rendered = await ctx.startRendering();
     return rendered.getChannelData(0).slice(0, n);
   }
 
-  // কম্প্রেসার: জোরে ও আস্তে অংশের ব্যবধান কমায়
+  // The compressor reduces the difference between loud and quiet sections.
   const p = COMPRESSION[s.compression];
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = p.threshold;
@@ -148,21 +148,21 @@ async function applyFilters(input: Float32Array, s: EnhanceSettings): Promise<Fl
   const rendered = await ctx.startRendering();
   const out = rendered.getChannelData(0);
 
-  // কম্প্রেসারের ডিলে মেপে ছেঁটে ফেলি, যাতে দৈর্ঘ্য ও টাইমিং আসলের মতো থাকে
+  // Measure and trim compressor latency to preserve the original duration and timing.
   const delay = estimateDelay(input, out, 1200);
   const trimmed = new Float32Array(n);
   for (let i = 0; i < n; i++) trimmed[i] = out[i + delay] ?? 0;
   return trimmed;
 }
 
-// ---------- ২) লাউডনেস মাপা (ITU-R BS.1770, মনো, ৪৮kHz) ----------
-// K-weighting: ধাপ ১ = হাই-শেলফ, ধাপ ২ = হাই-পাস (৪৮kHz-এর স্ট্যান্ডার্ড কোএফিসিয়েন্ট)
+// ---------- 2) Loudness measurement (ITU-R BS.1770, mono, 48 kHz) ----------
+// K-weighting: stage 1 = high shelf, stage 2 = high-pass (standard 48 kHz coefficients).
 const K1_B = [1.53512485958697, -2.69169618940638, 1.19839281085285];
 const K1_A = [1, -1.69065929318241, 0.73248077421585];
 const K2_B = [1, -2, 1];
 const K2_A = [1, -1.99004745483398, 0.99007225036621];
 
-// একটি biquad ফিল্টার (in-place চলে)
+// Applies a biquad filter in place.
 function biquad(buf: Float32Array, b: number[], a: number[]) {
   let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
   for (let i = 0; i < buf.length; i++) {
@@ -174,16 +174,16 @@ function biquad(buf: Float32Array, b: number[], a: number[]) {
   }
 }
 
-/** ইন্টিগ্রেটেড লাউডনেস (LUFS); সম্পূর্ণ নীরব হলে -Infinity */
+/** Returns integrated loudness (LUFS), or -Infinity for silence. */
 export function measureLufs(samples: Float32Array): number {
-  const k = new Float32Array(samples); // কপি, আসল বদলাবে না
+  const k = new Float32Array(samples); // Work on a copy; preserve the input.
   biquad(k, K1_B, K1_A);
   biquad(k, K2_B, K2_A);
 
-  const SUB = 4800; // ১০০ ms
+  const SUB = 4800; // 100 ms.
   const nSub = Math.floor(k.length / SUB);
 
-  // খুব ছোট ক্লিপ (৪০০ ms-এর কম): গেটিং ছাড়া পুরোটার গড়
+  // For clips shorter than 400 ms, average the entire clip without gating.
   if (nSub < 4) {
     let e = 0;
     for (let i = 0; i < k.length; i++) e += k[i] * k[i];
@@ -191,7 +191,7 @@ export function measureLufs(samples: Float32Array): number {
     return ms > 0 ? -0.691 + 10 * Math.log10(ms) : -Infinity;
   }
 
-  // প্রতি ১০০ ms-এর শক্তি
+  // Calculate the energy of each 100 ms segment.
   const sub = new Float64Array(nSub);
   for (let j = 0; j < nSub; j++) {
     let e = 0;
@@ -200,18 +200,18 @@ export function measureLufs(samples: Float32Array): number {
     sub[j] = e;
   }
 
-  // ৪০০ ms ব্লক (৭৫% ওভারল্যাপ)
+  // Use 400 ms blocks with 75% overlap.
   const blocks: number[] = [];
   for (let j = 0; j + 4 <= nSub; j++) {
     blocks.push((sub[j] + sub[j + 1] + sub[j + 2] + sub[j + 3]) / (4 * SUB));
   }
   const toLufs = (ms: number) => -0.691 + 10 * Math.log10(ms);
 
-  // গেট ১: -70 LUFS-এর নিচের ব্লক বাদ
+  // Gate 1: discard blocks below -70 LUFS.
   const abs = blocks.filter((ms) => ms > 0 && toLufs(ms) > -70);
   if (abs.length === 0) return -Infinity;
 
-  // গেট ২: গড়ের চেয়ে ১০ LU নিচের ব্লক বাদ (কথার ফাঁকের নীরবতা এড়াতে)
+  // Gate 2: discard blocks 10 LU below the mean to avoid counting pauses in speech.
   const absMean = abs.reduce((sum, v) => sum + v, 0) / abs.length;
   const relThreshold = toLufs(absMean) - 10;
   const rel = abs.filter((ms) => toLufs(ms) > relThreshold);
@@ -220,20 +220,20 @@ export function measureLufs(samples: Float32Array): number {
   return toLufs(rel.reduce((sum, v) => sum + v, 0) / rel.length);
 }
 
-// ---------- ৩) লিমিটার (লুক-অ্যাহেড, in-place) ----------
-// পিক সীমা ছাড়ানোর আগেই গেইন নরমভাবে কমায়, তাই ক্লিপিংয়ের কড়কড়ে শব্দ হয় না
+// ---------- 3) Limiter (look-ahead, in place) ----------
+// Smoothly reduces gain before peaks exceed the ceiling to prevent clipping.
 function limit(x: Float32Array, ceiling: number) {
   const n = x.length;
   const N = LIMITER_LOOKAHEAD;
 
-  // প্রতি স্যাম্পলে কতটা গেইন লাগবে
+  // Calculate the gain required for each sample.
   const need = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const a = Math.abs(x[i]);
     need[i] = a > ceiling ? ceiling / a : 1;
   }
 
-  // সামনের N স্যাম্পলের মধ্যে ন্যূনতম গেইন (monotonic deque, O(n))
+  // Find the minimum gain across the next N samples (monotonic deque, O(n)).
   const m = new Float32Array(n);
   const cap = N + 2;
   const dq = new Int32Array(cap);
@@ -249,8 +249,8 @@ function limit(x: Float32Array, ceiling: number) {
     m[i] = need[dq[head]];
   }
 
-  // ন্যূনতম গেইনকে N স্যাম্পলে গড় করে মসৃণ করি (পিকের আগেই গেইন নেমে যায়)
-  let sum = (N - 1) + m[0]; // ফাইলের আগের অংশকে ১.০ ধরি
+  // Smooth the minimum gain over N samples so gain drops before a peak.
+  let sum = (N - 1) + m[0]; // Assume a gain of 1.0 before the start of the file.
   for (let i = 0; i < n; i++) {
     if (i > 0) {
       sum += m[i];
@@ -261,7 +261,7 @@ function limit(x: Float32Array, ceiling: number) {
   }
 }
 
-// ---------- মূল ফাংশন ----------
+// ---------- Main function ----------
 export async function enhanceAudio(
   input: Float32Array,
   settings: EnhanceSettings = DEFAULT_ENHANCE
@@ -269,7 +269,7 @@ export async function enhanceAudio(
   const samples = await applyFilters(input, settings);
 
   const before = measureLufs(samples);
-  // সম্পূর্ণ নীরব ফাইলে নরমালাইজ করার কিছু নেই
+  // There is nothing to normalize in a completely silent file.
   if (!isFinite(before)) {
     return { samples, loudnessBefore: before, loudnessAfter: before, gainDb: 0 };
   }

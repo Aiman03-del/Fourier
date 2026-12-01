@@ -1,4 +1,4 @@
-// তরঙ্গ আঁকার জন্য অডিওকে ছোট ছোট অংশে ভেঙে প্রতি অংশের সর্বোচ্চ উচ্চতা বের করে
+// Splits audio into small sections and finds each section's peak for waveform rendering.
 
 export function computePeaks(samples: Float32Array, bins = 1000): Float32Array {
   const out = new Float32Array(bins);

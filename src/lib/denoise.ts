@@ -1,4 +1,4 @@
-// RNNoise দিয়ে নয়েজ রিমুভাল (শুধু ব্রাউজারে চলে)
+// Noise reduction with RNNoise (browser only).
 
 import { TARGET_SAMPLE_RATE } from "./audio";
 
@@ -6,32 +6,32 @@ export class DenoiseError extends Error {}
 
 export type ProgressCb = (percent: number, label: string) => void;
 
-// ডিলের কারণে শেষের অংশ কেটে না যাওয়ার জন্য ০.১ সেকেন্ড বাড়তি রেন্ডার করি
+// Render an extra 0.1 seconds to prevent latency from cutting off the end.
 const TAIL = 4800;
 
 /**
- * মনো ৪৮kHz AudioBuffer -> RNNoise-এ প্রসেস করা (wet) সিগন্যাল।
- * ফেরত আসা অ্যারে একটু পিছিয়ে থাকে; ডিলে estimateDelay দিয়ে মাপতে হবে।
+ * Processes a mono 48 kHz AudioBuffer with RNNoise and returns the wet signal.
+ * The returned array has some latency; measure it with estimateDelay.
  */
 export async function runRnnoise(
   input: AudioBuffer,
   onProgress?: ProgressCb
 ): Promise<Float32Array> {
   if (typeof AudioWorkletNode === "undefined") {
-    throw new DenoiseError("আপনার ব্রাউজার AudioWorklet সাপোর্ট করে না। Chrome বা Edge-এর নতুন ভার্সন ব্যবহার করুন।");
+    throw new DenoiseError("Your browser does not support AudioWorklet. Please use a recent version of Chrome or Edge.");
   }
 
-  // ডায়নামিক ইমপোর্ট: প্যাকেজটি সার্ভারে লোড হলে ক্র্যাশ করবে, তাই এখানে (ব্রাউজারে) আনছি
+  // Import dynamically to avoid loading this browser-only package on the server.
   let lib: typeof import("@sapphi-red/web-noise-suppressor");
   try {
     lib = await import("@sapphi-red/web-noise-suppressor");
   } catch (e) {
     console.error(e);
-    throw new DenoiseError("নয়েজ রিমুভাল লাইব্রেরি লোড করা যায়নি।");
+    throw new DenoiseError("Could not load the noise reduction library.");
   }
 
-  // ১) wasm বাইনারি লোড (SIMD সাপোর্ট থাকলে দ্রুত ভার্সনটি নেয়)
-  onProgress?.(0, "RNNoise মডেল লোড হচ্ছে...");
+  // 1) Load the WASM binary, using the faster SIMD version when supported.
+  onProgress?.(0, "Loading RNNoise model...");
   let wasmBinary: ArrayBuffer;
   try {
     wasmBinary = await lib.loadRnnoise({
@@ -40,10 +40,10 @@ export async function runRnnoise(
     });
   } catch (e) {
     console.error(e);
-    throw new DenoiseError("RNNoise wasm ফাইল লোড করা যায়নি। public/rnnoise ফোল্ডারে ফাইলগুলো আছে কিনা দেখুন।");
+    throw new DenoiseError("Could not load the RNNoise WASM file. Check that the files are in the public/rnnoise folder.");
   }
 
-  // ২) অফলাইন কনটেক্সট: রিয়েল-টাইমের চেয়ে অনেক দ্রুত রেন্ডার করে
+  // 2) Offline context renders much faster than real time.
   const length = input.length + TAIL;
   const offline = new OfflineAudioContext(1, length, TARGET_SAMPLE_RATE);
 
@@ -51,14 +51,14 @@ export async function runRnnoise(
     await offline.audioWorklet.addModule("/rnnoise/workletProcessor.js");
   } catch (e) {
     console.error(e);
-    throw new DenoiseError("ওয়ার্কলেট ফাইল লোড করা যায়নি (public/rnnoise/workletProcessor.js)।");
+    throw new DenoiseError("Could not load the worklet file (public/rnnoise/workletProcessor.js).");
   }
 
-  // ৩) নোড গ্রাফ: সোর্স -> RNNoise -> আউটপুট
+  // 3) Node graph: source -> RNNoise -> output.
   const source = offline.createBufferSource();
   source.buffer = input;
-  // প্যাকেজের টাইপে AudioContext চাওয়া হয়েছে, কিন্তু রানটাইমে OfflineAudioContext-ও চলে
-  // (AudioWorkletNode কনস্ট্রাক্টর BaseAudioContext নেয়), তাই শুধু টাইপ মানাতে cast করছি
+  // The package type requires AudioContext, but OfflineAudioContext works at runtime.
+  // AudioWorkletNode accepts BaseAudioContext, so this cast only satisfies the package type.
   const node = new lib.RnnoiseWorkletNode(offline as unknown as AudioContext, {
     wasmBinary,
     maxChannels: 1,
@@ -67,7 +67,7 @@ export async function runRnnoise(
   node.connect(offline.destination);
   source.start();
 
-  // ৪) আসল প্রগ্রেস: রেন্ডার মাঝে মাঝে থামিয়ে (suspend) শতাংশ জানাই
+  // 4) Report actual progress by periodically suspending the render.
   const seconds = length / TARGET_SAMPLE_RATE;
   if (seconds > 3) {
     const steps = 20;
@@ -75,33 +75,33 @@ export async function runRnnoise(
       offline
         .suspend((seconds * i) / steps)
         .then(() => {
-          onProgress?.(Math.round((i / steps) * 100), "নয়েজ সরানো হচ্ছে...");
+          onProgress?.(Math.round((i / steps) * 100), "Removing noise...");
           return offline.resume();
         })
-        .catch(() => {}); // প্রগ্রেস না দেখাতে পারলেও মূল কাজ চলবে
+        .catch(() => {}); // Continue processing even if progress cannot be reported.
     }
   }
 
-  onProgress?.(0, "নয়েজ সরানো হচ্ছে...");
+  onProgress?.(0, "Removing noise...");
   try {
     const rendered = await offline.startRendering();
-    onProgress?.(100, "নয়েজ সরানো সম্পন্ন");
+    onProgress?.(100, "Noise reduction complete.");
     return rendered.getChannelData(0);
   } catch (e) {
     console.error(e);
-    throw new DenoiseError("নয়েজ রিমুভাল চলার সময় সমস্যা হয়েছে। ছোট ফাইল দিয়ে আবার চেষ্টা করুন।");
+    throw new DenoiseError("Noise reduction failed. Please try again with a smaller file.");
   }
 }
 
 /**
- * RNNoise আউটপুট আসল সিগন্যালের চেয়ে কত স্যাম্পল পিছিয়ে তা মাপে।
- * পদ্ধতি: সবচেয়ে জোরালো ১ সেকেন্ডের অংশে cross-correlation।
+ * Measures how many samples the RNNoise output lags behind the original signal.
+ * Uses cross-correlation over the loudest one-second segment.
  */
 export function estimateDelay(dry: Float32Array, wet: Float32Array, maxLag = 2400): number {
   const win = Math.min(TARGET_SAMPLE_RATE, dry.length);
   const block = Math.floor(TARGET_SAMPLE_RATE / 2);
 
-  // সবচেয়ে জোরালো অংশ খুঁজি (নীরব অংশে মাপলে ভুল আসে)
+  // Find the loudest segment; measuring silence can produce incorrect results.
   let start = 0;
   let bestEnergy = -1;
   for (let s = 0; s + win <= dry.length; s += block) {
@@ -113,7 +113,7 @@ export function estimateDelay(dry: Float32Array, wet: Float32Array, maxLag = 240
     }
   }
 
-  // সব লাগের (lag) জন্য সম্পর্ক মাপি, সবচেয়ে বেশি যেটা সেটাই ডিলে
+  // Measure correlation at each lag; the highest correlation identifies the delay.
   let bestLag = 0;
   let bestCorr = -Infinity;
   for (let lag = 0; lag <= maxLag; lag++) {
@@ -129,8 +129,8 @@ export function estimateDelay(dry: Float32Array, wet: Float32Array, maxLag = 240
 }
 
 /**
- * dry (আসল) ও wet (RNNoise) মিশিয়ে চূড়ান্ত সিগন্যাল বানায়।
- * strength: 0 = পুরো আসল, 1 = পুরো পরিষ্কার করা
+ * Mixes the dry (original) and wet (RNNoise) signals.
+ * strength: 0 = entirely original, 1 = entirely noise-reduced.
  */
 export function mixDryWet(
   dry: Float32Array,

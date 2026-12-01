@@ -1,63 +1,63 @@
-// অডিও ডিকোড ও রূপান্তরের ফাংশন (শুধু ব্রাউজারে চলে)
+// Audio decoding and conversion functions (browser only).
 
-export const TARGET_SAMPLE_RATE = 48000; // RNNoise-এর জন্য ৪৮kHz লাগে
-export const MAX_DURATION_MIN = 60; // এর বেশি লম্বা হলে মেমরি সমস্যার কারণে বাদ
+export const TARGET_SAMPLE_RATE = 48000; // RNNoise requires 48 kHz.
+export const MAX_DURATION_MIN = 60; // Longer files are rejected to avoid memory issues.
 
 export type ProgressCb = (percent: number, label: string) => void;
 
-// আমাদের নিজস্ব এরর, যার মেসেজ সরাসরি ইউজারকে দেখানো যায়
+// Custom error whose message can be shown directly to the user.
 export class AudioDecodeError extends Error {}
 
-// Safari-র পুরনো ভার্সনের জন্য webkitAudioContext ফলব্যাক
+// Fall back to webkitAudioContext for older Safari versions.
 function createAudioContext(): AudioContext {
   const w = window as unknown as { webkitAudioContext?: typeof AudioContext };
   const AC = window.AudioContext || w.webkitAudioContext;
   if (!AC) {
-    throw new AudioDecodeError("আপনার ব্রাউজার Web Audio সাপোর্ট করে না। Chrome বা Edge ব্যবহার করুন।");
+    throw new AudioDecodeError("Your browser does not support Web Audio. Please use Chrome or Edge.");
   }
   return new AC();
 }
 
 /**
- * ফাইল -> মনো, ৪৮kHz AudioBuffer
+ * Converts a file to a mono 48 kHz AudioBuffer.
  */
 export async function decodeToMono48k(
   file: File,
   onProgress?: ProgressCb
 ): Promise<AudioBuffer> {
-  // ১) ফাইল পড়া
-  onProgress?.(5, "ফাইল পড়া হচ্ছে...");
+  // 1) Read the file.
+  onProgress?.(5, "Reading file...");
   let arrayBuffer: ArrayBuffer;
   try {
     arrayBuffer = await file.arrayBuffer();
   } catch {
-    throw new AudioDecodeError("ফাইলটি পড়া যায়নি। আবার চেষ্টা করুন।");
+    throw new AudioDecodeError("Could not read the file. Please try again.");
   }
 
-  // ২) ডিকোড (ভিডিও ফাইল হলে অডিও ট্র্যাক বের করে আনে)
-  onProgress?.(20, "অডিও ডিকোড হচ্ছে... (বড় ফাইলে সময় লাগতে পারে)");
+  // 2) Decode the file (extract the audio track from video files).
+  onProgress?.(20, "Decoding audio... (large files may take longer)");
   const ctx = createAudioContext();
   let decoded: AudioBuffer;
   try {
     decoded = await ctx.decodeAudioData(arrayBuffer);
   } catch {
     throw new AudioDecodeError(
-      "এই ফাইলের অডিও ডিকোড করা যায়নি। ফাইলটি নষ্ট হতে পারে, অথবা ব্রাউজার এই ফরম্যাট সাপোর্ট করে না (MP3, WAV, M4A, MP4 সাধারণত চলে)।"
+      "Could not decode audio from this file. It may be corrupted, or your browser may not support this format (MP3, WAV, M4A, and MP4 are usually supported)."
     );
   } finally {
-    ctx.close().catch(() => {}); // ডিকোডের পর এই কনটেক্সট আর লাগে না
+    ctx.close().catch(() => {}); // This context is no longer needed after decoding.
   }
 
-  // ৩) দৈর্ঘ্য যাচাই (খুব লম্বা হলে রিস্যাম্পলের আগেই থামাই)
+  // 3) Check duration and stop before resampling if the file is too long.
   if (decoded.duration > MAX_DURATION_MIN * 60) {
     throw new AudioDecodeError(
-      `অডিওটি অনেক লম্বা (${Math.round(decoded.duration / 60)} মিনিট)। সর্বোচ্চ ${MAX_DURATION_MIN} মিনিট পর্যন্ত সাপোর্ট করা হয়।`
+      `This audio is too long (${Math.round(decoded.duration / 60)} minutes). The maximum supported duration is ${MAX_DURATION_MIN} minutes.`
     );
   }
 
-  // ৪) মনো + ৪৮kHz রিস্যাম্পল
-  // OfflineAudioContext-এর আউটপুট ১ চ্যানেল হলে ব্রাউজার নিজেই স্টেরিও/৫.১ কে মনোতে মিশিয়ে দেয়
-  onProgress?.(60, "মনো ও ৪৮kHz-এ রূপান্তর হচ্ছে...");
+  // 4) Convert to mono and resample to 48 kHz.
+  // With a single output channel, the browser downmixes stereo and 5.1 audio to mono.
+  onProgress?.(60, "Converting to mono and 48 kHz...");
   const outLength = Math.ceil((decoded.length * TARGET_SAMPLE_RATE) / decoded.sampleRate);
   const offline = new OfflineAudioContext(1, outLength, TARGET_SAMPLE_RATE);
   const source = offline.createBufferSource();
@@ -69,14 +69,14 @@ export async function decodeToMono48k(
   try {
     rendered = await offline.startRendering();
   } catch {
-    throw new AudioDecodeError("রিস্যাম্পল করতে গিয়ে সমস্যা হয়েছে। সম্ভবত মেমরি কম। ছোট ফাইল দিয়ে চেষ্টা করুন।");
+    throw new AudioDecodeError("Could not resample the audio. There may not be enough memory; try a smaller file.");
   }
 
-  onProgress?.(100, "ডিকোড সম্পন্ন");
+  onProgress?.(100, "Decoding complete.");
   return rendered;
 }
 
-// সেকেন্ডকে "মি:সে" ফরম্যাটে দেখায়
+// Formats seconds as m:ss.
 export function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);

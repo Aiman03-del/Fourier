@@ -1,4 +1,4 @@
-"use client"; // এই কম্পোনেন্ট শুধু ব্রাউজারে চলবে (SSR নেই)
+"use client"; // This component runs only in the browser (no SSR).
 
 import { useEffect, useRef, useState } from "react";
 import ABPlayer from "@/components/ABPlayer";
@@ -16,7 +16,7 @@ import {
 import { computePeaks } from "@/lib/peaks";
 import { encodeWav } from "@/lib/wav";
 
-// ---------- সেটিংস ----------
+// ---------- Settings ----------
 const MAX_SIZE_MB = 100;
 const WARN_SIZE_MB = 30;
 const WARN_DURATION_MIN = 10;
@@ -39,7 +39,7 @@ function isAllowedFile(file: File): boolean {
   return ALLOWED_EXT.includes(ext);
 }
 
-// ছোট বাটন-সারি (একটি বেছে নেওয়ার জন্য)
+// A compact button group for selecting one option.
 function Segmented<T extends string | number>({
   options,
   value,
@@ -85,25 +85,25 @@ export default function VoiceCleaner() {
   const [info, setInfo] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  const [strength, setStrength] = useState(80); // নয়েজ রিমুভালের মাত্রা (০-১০০)
-  const [enhance, setEnhance] = useState(true); // এনহান্সমেন্ট চালু/বন্ধ
+  const [strength, setStrength] = useState(80); // Noise reduction amount (0-100).
+  const [enhance, setEnhance] = useState(true); // Whether enhancement is enabled.
   const [settings, setSettings] = useState<EnhanceSettings>({ ...DEFAULT_ENHANCE });
-  const [panelOpen, setPanelOpen] = useState(false); // মোবাইলে প্যানেল খোলা কিনা
+  const [panelOpen, setPanelOpen] = useState(false); // Whether the panel is open on mobile.
 
   const [enhInfo, setEnhInfo] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null); // "পরে" অডিওর URL
-  const [origUrl, setOrigUrl] = useState<string | null>(null); // "আগে" অডিওর URL (ডিকোড করা মনো)
-  const [outSize, setOutSize] = useState(0); // আউটপুট WAV-এর সাইজ (বাইট)
-  const [beforePeaks, setBeforePeaks] = useState<Float32Array | null>(null); // তরঙ্গের তথ্য
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null); // URL for the processed audio.
+  const [origUrl, setOrigUrl] = useState<string | null>(null); // URL for the decoded mono original.
+  const [outSize, setOutSize] = useState(0); // Output WAV size in bytes.
+  const [beforePeaks, setBeforePeaks] = useState<Float32Array | null>(null); // Original waveform data.
   const [afterPeaks, setAfterPeaks] = useState<Float32Array | null>(null);
-  const [clipDuration, setClipDuration] = useState(0); // অডিওর দৈর্ঘ্য (সেকেন্ড)
-  const [wetVersion, setWetVersion] = useState(0); // প্রতিবার নতুন প্রসেস শেষ হলে বাড়ে
+  const [clipDuration, setClipDuration] = useState(0); // Audio duration in seconds.
+  const [wetVersion, setWetVersion] = useState(0); // Incremented after each processing run.
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const decodedRef = useRef<AudioBuffer | null>(null); // আসল (dry) মনো ৪৮kHz
-  const wetRef = useRef<{ wet: Float32Array; delay: number } | null>(null); // RNNoise-এর ফলাফল
-  const previewUrlRef = useRef<string | null>(null); // মেমরি লিক এড়াতে URL মনে রাখি
+  const decodedRef = useRef<AudioBuffer | null>(null); // Original (dry) mono 48 kHz audio.
+  const wetRef = useRef<{ wet: Float32Array; delay: number } | null>(null); // RNNoise output.
+  const previewUrlRef = useRef<string | null>(null); // Keep the URL to prevent memory leaks.
   const origUrlRef = useRef<string | null>(null);
 
   function update<K extends keyof EnhanceSettings>(key: K, value: EnhanceSettings[K]) {
@@ -124,7 +124,7 @@ export default function VoiceCleaner() {
     ? PRESETS.find((p) => p.strength === strength && sameSettings(p.settings, settings))
     : undefined;
 
-  // "পরে" অডিওর URL মুছি
+  // Revoke the processed audio URL.
   function clearPreview() {
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -137,7 +137,7 @@ export default function VoiceCleaner() {
     setOutSize(0);
   }
 
-  // "আগে" অডিওর URL মুছি
+  // Revoke the original audio URL.
   function clearOriginal() {
     if (origUrlRef.current) {
       URL.revokeObjectURL(origUrlRef.current);
@@ -148,7 +148,7 @@ export default function VoiceCleaner() {
     setClipDuration(0);
   }
 
-  // পেজ বন্ধ হলে দুটি URL-ই পরিষ্কার
+  // Revoke both URLs when the page is closed.
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -156,11 +156,11 @@ export default function VoiceCleaner() {
     };
   }, []);
 
-  // কোনো সেটিং বদলালে বা নতুন প্রসেস শেষ হলে চূড়ান্ত অডিও নতুন করে বানাই
-  // (RNNoise আবার চলে না; শুধু মিক্স + এনহান্সমেন্ট চলে)
+  // Rebuild the final audio when settings change or a new processing run completes.
+  // RNNoise is not rerun; only mixing and enhancement are repeated.
   useEffect(() => {
     if (wetVersion === 0) return;
-    let cancelled = false; // নতুন পরিবর্তন এলে পুরনো কাজের ফলাফল ফেলে দিই
+    let cancelled = false; // Discard the result if settings change again.
 
     const timer = setTimeout(async () => {
       const dryBuf = decodedRef.current;
@@ -177,28 +177,28 @@ export default function VoiceCleaner() {
           const r = await enhanceAudio(mixed, settings);
           out = r.samples;
           note = isFinite(r.loudnessBefore)
-            ? `লাউডনেস: ${r.loudnessBefore.toFixed(1)} → ${r.loudnessAfter.toFixed(1)} LUFS (লক্ষ্য ${settings.targetLufs}), গেইন ${r.gainDb >= 0 ? "+" : ""}${r.gainDb.toFixed(1)} dB`
-            : "অডিওটি প্রায় নীরব, তাই লাউডনেস ঠিক করা হয়নি।";
+            ? `Loudness: ${r.loudnessBefore.toFixed(1)} → ${r.loudnessAfter.toFixed(1)} LUFS (target ${settings.targetLufs}), gain ${r.gainDb >= 0 ? "+" : ""}${r.gainDb.toFixed(1)} dB`
+            : "Audio is nearly silent, so loudness was not adjusted.";
         }
         if (cancelled) return;
 
         const blob = encodeWav(out, dryBuf.sampleRate);
         const url = URL.createObjectURL(blob);
 
-        if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current); // পুরনো URL মুছি
+        if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current); // Revoke the previous URL.
         previewUrlRef.current = url;
         setPreviewUrl(url);
-        setAfterPeaks(computePeaks(out)); // তরঙ্গের জন্য
+        setAfterPeaks(computePeaks(out)); // Calculate the output waveform.
         setOutSize(blob.size);
         setEnhInfo(note);
         setError(null);
       } catch (e) {
         console.error(e);
-        if (!cancelled) setError("অডিও এনহান্সমেন্টে সমস্যা হয়েছে। এনহান্স বন্ধ করে আবার চেষ্টা করুন।");
+        if (!cancelled) setError("Audio enhancement failed. Turn off enhancement and try again.");
       } finally {
         if (!cancelled) setRendering(false);
       }
-    }, 250); // স্লাইডার টানার সময় বারবার না চালানোর জন্য ডিবাউন্স
+    }, 250); // Debounce slider changes.
 
     return () => {
       cancelled = true;
@@ -221,17 +221,17 @@ export default function VoiceCleaner() {
 
     if (!isAllowedFile(f)) {
       setFile(null);
-      setError("এই ফাইলটি সাপোর্ট করা হয় না। অনুগ্রহ করে অডিও বা ভিডিও ফাইল দিন।");
+      setError("This file type is not supported. Please choose an audio or video file.");
       return;
     }
     if (f.size > MAX_SIZE_MB * 1024 * 1024) {
       setFile(null);
-      setError(`ফাইলটি অনেক বড় (${formatSize(f.size)})। সর্বোচ্চ ${MAX_SIZE_MB} MB পর্যন্ত দেওয়া যাবে।`);
+      setError(`This file is too large (${formatSize(f.size)}). The maximum size is ${MAX_SIZE_MB} MB.`);
       return;
     }
     if (f.size > WARN_SIZE_MB * 1024 * 1024) {
       setWarning(
-        "ফাইলটি বড়, তাই প্রসেস হতে বেশি সময় লাগতে পারে এবং কম র‍্যামের ডিভাইসে সমস্যা হতে পারে। প্রসেস চলার সময় ট্যাব বন্ধ করবেন না।"
+        "This large file may take longer to process and could cause issues on devices with limited memory. Do not close this tab while processing."
       );
     }
     setFile(f);
@@ -243,7 +243,7 @@ export default function VoiceCleaner() {
     handleFile(e.dataTransfer.files?.[0]);
   }
 
-  // ---------- আসল প্রসেস: ডিকোড (০-৩০%) -> RNNoise (৩০-৯৫%) -> মেলানো ----------
+  // ---------- Main processing: decode (0-30%) -> RNNoise (30-95%) -> align ----------
   async function handleProcess() {
     if (!file) return;
     setError(null);
@@ -261,8 +261,8 @@ export default function VoiceCleaner() {
       });
       decodedRef.current = buffer;
 
-      // "আগে" প্লেয়ারের জন্য ডিকোড করা মনো অডিও থেকে WAV বানাই
-      // (এতে দুই সংস্করণের দৈর্ঘ্য হুবহু সমান থাকে এবং ভিডিও ফাইলেও কাজ করে)
+      // Create a WAV from the decoded mono audio for the "Before" player.
+      // This keeps both versions the same length and also works for video files.
       const dry = buffer.getChannelData(0);
       const dryUrl = URL.createObjectURL(encodeWav(dry, buffer.sampleRate));
       origUrlRef.current = dryUrl;
@@ -272,7 +272,7 @@ export default function VoiceCleaner() {
 
       if (buffer.duration > WARN_DURATION_MIN * 60) {
         setWarning(
-          `অডিওটি ${formatDuration(buffer.duration)} মিনিটের লম্বা। প্রসেস হতে বেশ সময় লাগতে পারে।`
+          `This audio is ${formatDuration(buffer.duration)} minutes long and may take a while to process.`
         );
       }
 
@@ -282,15 +282,15 @@ export default function VoiceCleaner() {
       });
 
       setProgress(96);
-      setStageLabel("সিগন্যাল মেলানো হচ্ছে...");
+      setStageLabel("Aligning signals...");
       await new Promise((r) => setTimeout(r, 0));
       const delay = estimateDelay(buffer.getChannelData(0), wet);
 
       wetRef.current = { wet, delay };
-      setWetVersion((v) => v + 1); // এতে উপরের useEffect চূড়ান্ত অডিও বানাবে
+      setWetVersion((v) => v + 1); // Triggers the effect above to build the final audio.
 
       setProgress(100);
-      setInfo(`দৈর্ঘ্য: ${formatDuration(buffer.duration)} | প্রসেস সম্পন্ন`);
+      setInfo(`Duration: ${formatDuration(buffer.duration)} | Processing complete.`);
       setStatus("done");
     } catch (err) {
       setStatus("error");
@@ -298,7 +298,7 @@ export default function VoiceCleaner() {
       setError(
         err instanceof AudioDecodeError || err instanceof DenoiseError
           ? err.message
-          : "অপ্রত্যাশিত সমস্যা হয়েছে। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।"
+          : "Something unexpected happened. Refresh the page and try again."
       );
       console.error(err);
     }
@@ -321,29 +321,29 @@ export default function VoiceCleaner() {
   }
 
   const busy = status === "processing";
-  // ডাউনলোডের ফাইলের নাম: আসলনাম-cleaned.wav
+  // Download filename: original-name-cleaned.wav.
   const downloadName = file ? `${file.name.replace(/\.[^.]+$/, "")}-cleaned.wav` : "cleaned.wav";
   const showResult = Boolean(origUrl) && (Boolean(previewUrl) || rendering);
 
   return (
     <div className="w-full max-w-4xl mx-auto grid gap-6 md:grid-cols-5">
-      {/* ===== ডান পাশের সেটিং প্যানেল (মোবাইলে সবার উপরে) ===== */}
+      {/* ===== Settings panel (shown first on mobile) ===== */}
       <aside className="order-first md:order-none md:col-span-2 space-y-3">
         <button
           type="button"
           onClick={() => setPanelOpen((o) => !o)}
           className="md:hidden w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 flex justify-between"
         >
-          <span>⚙️ সেটিংস (নয়েজ মাত্রা ও এনহান্স)</span>
+          <span>⚙️ Settings (noise reduction and enhancement)</span>
           <span>{panelOpen ? "▲" : "▼"}</span>
         </button>
 
         <div
           className={`${panelOpen ? "block" : "hidden"} md:block rounded-xl bg-white border border-slate-200 p-4 space-y-5`}
         >
-          {/* প্রিসেট */}
+          {/* Presets */}
           <section>
-            <h3 className="text-sm font-semibold text-slate-800 mb-2">রেডিমেড প্রিসেট</h3>
+            <h3 className="text-sm font-semibold text-slate-800 mb-2">Presets</h3>
             <div className="grid grid-cols-2 gap-1.5">
               {PRESETS.map((p) => (
                 <button
@@ -362,15 +362,15 @@ export default function VoiceCleaner() {
               ))}
             </div>
             <p className="text-xs text-slate-500 mt-2">
-              {activePreset ? activePreset.desc : enhance ? "কাস্টম সেটিং" : "এনহান্সমেন্ট বন্ধ আছে"}
+              {activePreset ? activePreset.desc : enhance ? "Custom settings" : "Enhancement is off"}
             </p>
           </section>
 
-          {/* নয়েজ রিমুভাল */}
+          {/* Noise reduction */}
           <section>
             <div className="flex justify-between text-sm">
               <label htmlFor="strength" className="font-semibold text-slate-800">
-                নয়েজ রিমুভালের মাত্রা
+                Noise reduction
               </label>
               <span className="text-slate-600">{strength}%</span>
             </div>
@@ -385,11 +385,11 @@ export default function VoiceCleaner() {
               className="w-full mt-2"
             />
             <p className="text-xs text-slate-500">
-              বেশি হলে নয়েজ বেশি কমে, তবে কণ্ঠ রোবটের মতো শোনাতে পারে।
+              Higher settings reduce more noise but may make voices sound robotic.
             </p>
           </section>
 
-          {/* এনহান্সমেন্ট */}
+          {/* Enhancement */}
           <section className="space-y-4">
             <label className="flex items-start gap-3 cursor-pointer">
               <input
@@ -399,9 +399,9 @@ export default function VoiceCleaner() {
                 className="mt-1 h-4 w-4"
               />
               <span>
-                <span className="block text-sm font-semibold text-slate-800">ভয়েস এনহান্সমেন্ট</span>
+                <span className="block text-sm font-semibold text-slate-800">Voice enhancement</span>
                 <span className="block text-xs text-slate-500">
-                  নিচের কন্ট্রোলগুলো দিয়ে কণ্ঠের টোন ও ভলিউম ঠিক করুন।
+                  Adjust the voice tone and volume with the controls below.
                 </span>
               </span>
             </label>
@@ -409,7 +409,7 @@ export default function VoiceCleaner() {
             <div className={`space-y-4 ${enhance ? "" : "opacity-40 pointer-events-none"}`}>
               <div>
                 <div className="flex justify-between text-sm">
-                  <label htmlFor="hp" className="text-slate-700">গুনগুন কাটা (হাই-পাস)</label>
+                  <label htmlFor="hp" className="text-slate-700">Hum reduction (high-pass)</label>
                   <span className="text-slate-600">{settings.highpassHz} Hz</span>
                 </div>
                 <input
@@ -422,12 +422,12 @@ export default function VoiceCleaner() {
                   onChange={(e) => update("highpassHz", Number(e.target.value))}
                   className="w-full mt-1"
                 />
-                <p className="text-xs text-slate-500">বেশি হলে নিচু গুনগুন কমে, কিন্তু কণ্ঠ পাতলা লাগতে পারে।</p>
+                <p className="text-xs text-slate-500">Higher settings reduce low hum but may make voices sound thinner.</p>
               </div>
 
               <div>
                 <div className="flex justify-between text-sm">
-                  <label htmlFor="pr" className="text-slate-700">কণ্ঠের স্পষ্টতা</label>
+                  <label htmlFor="pr" className="text-slate-700">Speech clarity</label>
                   <span className="text-slate-600">+{settings.presenceDb.toFixed(1)} dB</span>
                 </div>
                 <input
@@ -440,17 +440,17 @@ export default function VoiceCleaner() {
                   onChange={(e) => update("presenceDb", Number(e.target.value))}
                   className="w-full mt-1"
                 />
-                <p className="text-xs text-slate-500">বেশি হলে কথা স্পষ্ট হয়, তবে কড়া ও তীক্ষ্ণ শোনাতে পারে।</p>
+                <p className="text-xs text-slate-500">Higher settings make speech clearer but may sound harsh or sharp.</p>
               </div>
 
               <div>
-                <p className="text-sm text-slate-700 mb-1">জোরে-আস্তের ব্যবধান (কম্প্রেশন)</p>
+                <p className="text-sm text-slate-700 mb-1">Volume consistency (compression)</p>
                 <Segmented<CompressionLevel>
                   options={[
-                    { value: "off", label: "বন্ধ" },
-                    { value: "light", label: "হালকা" },
-                    { value: "medium", label: "মাঝারি" },
-                    { value: "strong", label: "কড়া" },
+                    { value: "off", label: "Off" },
+                    { value: "light", label: "Light" },
+                    { value: "medium", label: "Medium" },
+                    { value: "strong", label: "Strong" },
                   ]}
                   value={settings.compression}
                   onChange={(v) => update("compression", v)}
@@ -458,12 +458,12 @@ export default function VoiceCleaner() {
               </div>
 
               <div>
-                <p className="text-sm text-slate-700 mb-1">লক্ষ্য ভলিউম (LUFS)</p>
+                <p className="text-sm text-slate-700 mb-1">Target loudness (LUFS)</p>
                 <Segmented<number>
                   options={[
-                    { value: -16, label: "-16 পডকাস্ট" },
-                    { value: -14, label: "-14 সোশ্যাল" },
-                    { value: -23, label: "-23 ব্রডকাস্ট" },
+                    { value: -16, label: "-16 Podcast" },
+                    { value: -14, label: "-14 Social" },
+                    { value: -23, label: "-23 Broadcast" },
                   ]}
                   value={settings.targetLufs}
                   onChange={(v) => update("targetLufs", v)}
@@ -477,14 +477,14 @@ export default function VoiceCleaner() {
             onClick={resetSettings}
             className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-600 hover:bg-slate-100"
           >
-            ↺ ডিফল্টে ফেরান
+            ↺ Reset to defaults
           </button>
         </div>
       </aside>
 
-      {/* ===== বাম পাশ: ফাইল, প্রসেস, ফলাফল ===== */}
+      {/* ===== Files, processing, and results ===== */}
       <div className="md:col-span-3 space-y-5">
-        {/* ড্র্যাগ-ড্রপ এলাকা */}
+        {/* Drag-and-drop area */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -497,8 +497,8 @@ export default function VoiceCleaner() {
             ${dragging ? "border-blue-500 bg-blue-50" : "border-slate-300 bg-white hover:border-blue-400"}
             ${busy ? "opacity-60 cursor-not-allowed" : ""}`}
         >
-          <p className="text-lg font-medium text-slate-700">এখানে অডিও/ভিডিও ফাইল টেনে আনুন</p>
-          <p className="text-sm text-slate-500 mt-1">অথবা ক্লিক করে ফাইল বেছে নিন</p>
+          <p className="text-lg font-medium text-slate-700">Drag an audio or video file here</p>
+          <p className="text-sm text-slate-500 mt-1">or click to choose a file</p>
           <button
             type="button"
             disabled={busy}
@@ -508,7 +508,7 @@ export default function VoiceCleaner() {
               inputRef.current?.click();
             }}
           >
-            ফাইল বাছাই করুন
+            Choose file
           </button>
           <input
             ref={inputRef}
@@ -517,7 +517,7 @@ export default function VoiceCleaner() {
             className="hidden"
             onChange={(e) => handleFile(e.target.files?.[0])}
           />
-          <p className="text-xs text-slate-400 mt-3">সর্বোচ্চ {MAX_SIZE_MB} MB</p>
+          <p className="text-xs text-slate-400 mt-3">Maximum {MAX_SIZE_MB} MB</p>
         </div>
 
         {warning && (
@@ -534,9 +534,9 @@ export default function VoiceCleaner() {
 
         {file && (
           <div className="rounded-xl bg-white border border-slate-200 p-4">
-            <p className="text-sm text-slate-500">নির্বাচিত ফাইল</p>
+            <p className="text-sm text-slate-500">Selected file</p>
             <p className="font-medium text-slate-800 break-all">{file.name}</p>
-            <p className="text-sm text-slate-500">সাইজ: {formatSize(file.size)}</p>
+            <p className="text-sm text-slate-500">Size: {formatSize(file.size)}</p>
           </div>
         )}
 
@@ -548,7 +548,7 @@ export default function VoiceCleaner() {
               disabled={busy}
               className="flex-1 rounded-lg bg-blue-600 px-4 py-3 text-white font-medium hover:bg-blue-500 disabled:opacity-50"
             >
-              {busy ? "প্রসেস চলছে..." : status === "done" ? "আবার প্রসেস করুন" : "প্রসেস করুন"}
+              {busy ? "Processing..." : status === "done" ? "Process again" : "Process"}
             </button>
             <button
               type="button"
@@ -556,7 +556,7 @@ export default function VoiceCleaner() {
               disabled={busy}
               className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             >
-              বাতিল
+              Cancel
             </button>
           </div>
         )}
@@ -564,7 +564,7 @@ export default function VoiceCleaner() {
         {(busy || status === "done") && (
           <div>
             <div className="flex justify-between text-sm text-slate-600 mb-1">
-              <span>{status === "done" ? "প্রসেস সম্পন্ন" : stageLabel}</span>
+              <span>{status === "done" ? "Processing complete" : stageLabel}</span>
               <span>{progress}%</span>
             </div>
             <div className="h-3 w-full rounded-full bg-slate-200 overflow-hidden">
@@ -579,10 +579,10 @@ export default function VoiceCleaner() {
           </div>
         )}
 
-        {/* ===== ফলাফল: আগে/পরে তুলনা প্লেয়ার ===== */}
+        {/* ===== Results: before-and-after player ===== */}
         {showResult && origUrl && (
           <section className="space-y-2">
-            <h3 className="text-sm font-semibold text-slate-800">ফলাফল</h3>
+            <h3 className="text-sm font-semibold text-slate-800">Results</h3>
             {previewUrl ? (
               <ABPlayer
                 beforeUrl={origUrl}
@@ -598,7 +598,7 @@ export default function VoiceCleaner() {
               />
             ) : (
               <div className="rounded-xl border border-stone-300 bg-[#F4F6F5] p-6 text-sm text-stone-600">
-                ফলাফল তৈরি হচ্ছে…
+                Preparing results...
               </div>
             )}
           </section>
