@@ -43,7 +43,40 @@ export async function runRnnoise(
     throw new DenoiseError("Could not load the RNNoise WASM file. Check that the files are in the public/rnnoise folder.");
   }
 
-  // 2) Offline context renders much faster than real time.
+  // 2) Render. The worklet compiles the RNNoise WASM asynchronously after the node is
+  // created and outputs silence until it is ready. Offline rendering runs much faster than
+  // real time, so without a wait the first seconds of the file come out silent. Wait, check
+  // the result, and retry with a longer wait if the start is still silent.
+  const inputStart = firstNonZero(input.getChannelData(0));
+  for (const waitMs of READY_WAITS_MS) {
+    const wet = await renderOnce(lib, wasmBinary, input, waitMs, onProgress);
+    if (inputStart < 0 || firstNonZero(wet) <= inputStart + MAX_LATENCY) {
+      onProgress?.(100, "Noise reduction complete.");
+      return wet;
+    }
+    console.warn(`RNNoise was not ready after ${waitMs} ms, retrying with a longer wait.`);
+  }
+  throw new DenoiseError("The noise reduction engine took too long to start. Refresh the page and try again.");
+}
+
+// How long to wait for the worklet to load RNNoise before each render attempt.
+const READY_WAITS_MS = [300, 1500, 5000];
+// RNNoise output naturally lags the input by about 30 ms; allow 100 ms.
+const MAX_LATENCY = 4800;
+
+// Index of the first non-zero sample, or -1 if the signal is completely silent.
+function firstNonZero(x: Float32Array): number {
+  for (let i = 0; i < x.length; i++) if (x[i] !== 0) return i;
+  return -1;
+}
+
+async function renderOnce(
+  lib: typeof import("@sapphi-red/web-noise-suppressor"),
+  wasmBinary: ArrayBuffer,
+  input: AudioBuffer,
+  waitMs: number,
+  onProgress?: ProgressCb
+): Promise<Float32Array> {
   const length = input.length + TAIL;
   const offline = new OfflineAudioContext(1, length, TARGET_SAMPLE_RATE);
 
@@ -54,11 +87,10 @@ export async function runRnnoise(
     throw new DenoiseError("Could not load the worklet file (public/rnnoise/workletProcessor.js).");
   }
 
-  // 3) Node graph: source -> RNNoise -> output.
+  // Node graph: source -> RNNoise -> output.
   const source = offline.createBufferSource();
   source.buffer = input;
   // The package type requires AudioContext, but OfflineAudioContext works at runtime.
-  // AudioWorkletNode accepts BaseAudioContext, so this cast only satisfies the package type.
   const node = new lib.RnnoiseWorkletNode(offline as unknown as AudioContext, {
     wasmBinary,
     maxChannels: 1,
@@ -67,7 +99,11 @@ export async function runRnnoise(
   node.connect(offline.destination);
   source.start();
 
-  // 4) Report actual progress by periodically suspending the render.
+  // Give the worklet time to load RNNoise before rendering starts.
+  onProgress?.(0, "Starting noise reduction...");
+  await new Promise((r) => setTimeout(r, waitMs));
+
+  // Report actual progress by periodically suspending the render.
   const seconds = length / TARGET_SAMPLE_RATE;
   if (seconds > 3) {
     const steps = 20;
@@ -85,11 +121,12 @@ export async function runRnnoise(
   onProgress?.(0, "Removing noise...");
   try {
     const rendered = await offline.startRendering();
-    onProgress?.(100, "Noise reduction complete.");
     return rendered.getChannelData(0);
   } catch (e) {
     console.error(e);
     throw new DenoiseError("Noise reduction failed. Please try again with a smaller file.");
+  } finally {
+    node.destroy(); // Free the WASM memory held by the worklet.
   }
 }
 
